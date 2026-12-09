@@ -25,7 +25,7 @@ Until it is listed, BRAT installs it straight from this repository and keeps it 
 
 ### 3. Manual
 
-1. Download `main.js`, `manifest.json` and `styles.css` from the latest release into `<vault>/.obsidian/plugins/ecliptic/`. Make the folder if it is not there. Or unzip `ecliptic-0.1.0.zip` into `<vault>/.obsidian/plugins/` and it makes that folder for you.
+1. Download `main.js`, `manifest.json` and `styles.css` from the latest release into `<vault>/.obsidian/plugins/ecliptic/`. Make the folder if it is not there. Or unzip `ecliptic-0.1.2.zip` into `<vault>/.obsidian/plugins/` and it makes that folder for you.
 2. In Obsidian, open Settings, then Community plugins, and turn on Ecliptic.
 
 Then open it from the ribbon icon, or run the command "Open home".
@@ -49,7 +49,7 @@ Each top-level folder with notes is a moon. The line under its name is the most 
 5. How many notes were edited today.
 6. When it was last edited.
 
-Click a moon to open its page. Click the planet or the Today label for Today. The date at the bottom travels to the next world. On a phone the moons become a row under the planet.
+Click a moon to dive into it and open its page. Click the planet or the Today label for Today. The date at the bottom travels to the next world. On a phone the moons become a row under the planet.
 
 ### Today
 
@@ -58,8 +58,8 @@ Click a moon to open its page. Click the planet or the Today label for Today. Th
 - Today's note: the first lines of it, or a link to create it.
 - Open tasks from the whole vault, overdue ones first. Tick one to mark it done in its note.
 - Recently edited notes.
-- The week, with due dates and shifts laid out by day and hour.
-- The moon's phase, and sunrise and sunset once you set a place.
+- A calendar of due dates and shifts, by week or by month. Step with the arrows; the phone has one too.
+- The moon, with the day's phase, turning slowly; and sunrise and sunset once you set a place.
 
 ![Phone](docs/phone.png)
 

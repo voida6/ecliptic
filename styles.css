@@ -924,11 +924,18 @@ a.ecl-t-setplace:hover { color: rgb(var(--ecl-ink)); border-bottom-color: rgba(v
 .ecl-f-wkrow { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 0 clamp(32px, 3.5vw, 56px); align-items: start; margin-bottom: 36px; }
 .ecl-f-wkleft, .ecl-f-wkrail { min-width: 0; }
 .ecl-f-wkcal .ecl-w-top { margin-bottom: 14px; }
-.ecl-w-nav { display: inline-flex; gap: 2px; margin-right: 14px; vertical-align: baseline; }
-.ecl-w-nav a { display: inline-block; width: 24px; text-align: center; font-size: 17px; line-height: 1; color: rgba(var(--ecl-ink), .8); cursor: pointer; text-decoration: none; letter-spacing: 0; }
-.ecl-w-nav a:hover { color: rgb(var(--ecl-accent)); text-decoration: none; }
-.ecl-w-back { margin-left: 14px; color: rgba(var(--ecl-ink), .86); cursor: pointer; text-decoration: none; border-bottom: 1px solid rgba(var(--ecl-ink), .4); }
-.ecl-w-back:hover { color: rgb(var(--ecl-ink)); text-decoration: none; }
+/* calendar controls: previous / next are real 34px buttons, "This week" a quiet link, Week | Month a small switch (all keyboard-reachable) */
+.ecl-w-title { display: flex; align-items: center; flex-wrap: wrap; row-gap: 8px; }
+.ecl-w-nav { display: inline-flex; gap: 6px; margin-right: 14px; }
+.ecl-w-title .ecl-w-nav .ecl-w-arrow.ecl-w-arrow { appearance: none; -webkit-appearance: none; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 34px; height: 34px; min-width: 34px; min-height: 34px; padding: 0 0 3px; margin: 0; font: 400 22px/1 var(--ecl-serif, Georgia, serif); letter-spacing: 0; text-transform: none; color: rgba(var(--ecl-ink), .92); background: rgba(var(--ecl-ink), .06); border: 1px solid rgba(var(--ecl-ink), .24); border-radius: 50%; box-shadow: none; cursor: pointer; }
+.ecl-w-title .ecl-w-nav .ecl-w-arrow.ecl-w-arrow:hover { color: rgb(var(--ecl-accent)); border-color: rgba(var(--ecl-accent), .8); background: rgba(var(--ecl-accent), .1); }
+.ecl-w-title .ecl-w-arrow.ecl-w-arrow:focus-visible, .ecl-w-title .ecl-w-back.ecl-w-back:focus-visible, .ecl-w-title .ecl-w-segb.ecl-w-segb:focus-visible { outline: 2px solid rgba(var(--ecl-accent), .85); outline-offset: 2px; }
+.ecl-w-title .ecl-w-back.ecl-w-back { appearance: none; -webkit-appearance: none; margin: 0 0 0 14px; padding: 6px 0 2px; height: auto; min-height: 32px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: rgba(var(--ecl-ink), .86); background: none; border: 0; border-bottom: 1px solid rgba(var(--ecl-ink), .4); border-radius: 0; box-shadow: none; cursor: pointer; box-sizing: border-box; }
+.ecl-w-title .ecl-w-back.ecl-w-back:hover { color: rgb(var(--ecl-accent)); border-bottom-color: rgba(var(--ecl-accent), .7); background: none; }
+.ecl-w-seg { display: inline-flex; margin-left: 18px; border: 1px solid rgba(var(--ecl-ink), .3); border-radius: 999px; overflow: hidden; }
+.ecl-w-title .ecl-w-seg .ecl-w-segb.ecl-w-segb { appearance: none; -webkit-appearance: none; box-sizing: border-box; height: 32px; min-height: 32px; margin: 0; padding: 0 15px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: rgba(var(--ecl-ink), .72); background: none; border: 0; border-radius: 0; box-shadow: none; cursor: pointer; }
+.ecl-w-title .ecl-w-seg .ecl-w-segb.ecl-w-segb:hover { color: rgb(var(--ecl-ink)); background: rgba(var(--ecl-ink), .06); }
+.ecl-w-title .ecl-w-seg .ecl-w-segb.ecl-w-segb.is-on { color: rgb(var(--ecl-accent)); background: rgba(var(--ecl-accent), .16); }
 .ecl-f-wkcard { margin-bottom: 30px; }
 .ecl-f-wkbig { font-size: 38px; line-height: 1.08; letter-spacing: -.01em; color: rgba(var(--ecl-ink), .96); }
 .ecl-f-wkbig small { margin-left: 12px; font-size: 10px; letter-spacing: .18em; color: rgba(var(--ecl-ink), .68); }
@@ -1001,6 +1008,7 @@ body.ecl-view-front:not(.ecl-themed) .status-bar { background: transparent; bord
    the page rises in just before the dot lands; the camera does not zoom. */
 .ecl-dot { position: absolute; left: 0; top: 0; z-index: 5; pointer-events: none; opacity: 1; transition: opacity 320ms ease 60ms; }
 .ecl-dot.is-gone { opacity: 0; }
+.ecl-dot.is-dive { transition: none; }
 /* The page flight drives the scene and the page frame by frame (see pageFlight), so the
    containers themselves do not animate; the page parts and the art carry their own timing. */
 .ecl-view.is-dot .ecl-landing { transform: none; transition: none; }
@@ -1134,15 +1142,18 @@ body.ecl-themed.theme-dark :is(.markdown-rendered mark, .cm-highlight) {
 body.is-phone { --ecl-nav-clear: calc(var(--navbar-height, 52px) + max(var(--safe-area-inset-bottom, 0px), 32px) + 8px); }
 .is-phone .ecl-t-col { bottom: var(--ecl-nav-clear, var(--ecl-status-h, 26px)) !important; }
 .is-phone .ecl-f-col { padding-bottom: calc(var(--ecl-nav-clear) + 24px); }
-.is-phone .markdown-preview-sizer, .is-phone .cm-content { padding-bottom: calc(var(--ecl-nav-clear) + 16px) !important; }
+.is-phone.ecl-themed .markdown-preview-sizer, .is-phone.ecl-themed .cm-content { padding-bottom: calc(var(--ecl-nav-clear) + 16px) !important; }
 /* ON7 Y3, AA2: the end of a note already clears the floating toolbar (padding above); mid-scroll, text passes under it, so it dissolves instead of being cut through a line. The fade starts at the last line's bottom edge (never fades it) and is gone by the toolbar's top, so no letter shows in the gutters beside the pill. */
 .is-phone.ecl-themed .workspace-leaf-content[data-type="markdown"] :is(.cm-scroller, .markdown-preview-view) { -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - var(--ecl-nav-clear) - 16px), transparent calc(100% - var(--ecl-nav-clear) + 14px)); mask-image: linear-gradient(180deg, #000 calc(100% - var(--ecl-nav-clear) - 16px), transparent calc(100% - var(--ecl-nav-clear) + 14px)); }
 .is-phone .workspace-leaf-content[data-type="ecliptic-home"] { background: var(--ecl-top, rgb(13, 13, 16)); }
 .is-phone .workspace-leaf-content[data-type="ecliptic-home"] .view-content.ecl-view { margin-top: var(--safe-area-inset-top, 0px); }
 .is-phone .workspace-leaf-content[data-type="ecliptic-home"] .view-content.ecl-view.is-landing:has(.ecl-landing.is-today) { margin-top: 0; }
+/* The Today page is the same size and place whether the view's top margin is there (on the way in and out) or not (open): it reaches up
+   over the margin until then, so it is built once and not laid out again, with its moon repainted, in the middle of the dive. */
+.is-phone .workspace-leaf-content[data-type="ecliptic-home"] .view-content.ecl-view:not(.is-landing) .ecl-landing.is-today { top: calc(0px - var(--safe-area-inset-top, 0px)); }
 .is-phone .ecl-t-note { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* The sky starts under the status bar band: fade its top edge in so there is no seam against the band colour. */
-.is-phone .workspace-leaf-content[data-type="ecliptic-home"] .ecl-view canvas:not(.ecl-dial-chip canvas):not(.ecl-t-moon) { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 14px); mask-image: linear-gradient(180deg, transparent 0, #000 14px); } /* (ON2 P3: 14px, not 44, so the date line is not half-masked) */
+.is-phone .workspace-leaf-content[data-type="ecliptic-home"] .ecl-view :is(.ecl-orbit > .ecl-canvas, .ecl-f-sky, .ecl-dot) { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 14px); mask-image: linear-gradient(180deg, transparent 0, #000 14px); } /* (ON2 P3: 14px, not 44, so the date line is not half-masked) */
 
 /* ---- Ecliptic settings tab (scoped to .ecl-settings) ---- */
 .ecl-settings .ecl-set-folder .setting-item-control input[type="text"] { width: 150px; }
@@ -1259,11 +1270,11 @@ body.is-phone { --ecl-nav-clear: calc(var(--navbar-height, 52px) + max(var(--saf
 .ecl-themeprompt .ecl-themeprompt-btn.ecl-themeprompt-btn { flex: none; margin: 0; padding: 4px 10px; min-height: 28px; background: none !important; border: 0 !important; border-bottom: 1px solid rgba(var(--ecl-ink, 235,235,235), .3) !important; border-radius: 0 !important; box-shadow: none !important; font: inherit; font-style: normal; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: rgba(var(--ecl-ink, 235,235,235), .84); cursor: pointer; }
 .ecl-themeprompt .ecl-themeprompt-btn.ecl-themeprompt-btn:hover { color: rgb(var(--ecl-ink, 235,235,235)); border-bottom-color: rgba(var(--ecl-accent, 200,170,100), .8) !important; }
 .is-phone .ecl-themeprompt { flex-wrap: wrap; }
-/* On a page (Today, a folder) the question gets its own strip and the page gives up that much room, so it never sits over content:
+/* On a page (Today, a folder) the question gets its own strip and the page gives up that much room, so it never sits over content (a dive takes that room from its first frame, so the page is not resized under it):
    under the page on desktop, above it on the phone. On Home it keeps the spot the scene already leaves clear. */
-.ecl-view.has-footnote.is-landing .ecl-landing { bottom: 52px; }
+.ecl-view.has-footnote.is-landing .ecl-landing, .ecl-view.has-footnote.is-diving .ecl-landing { bottom: 52px; }
 .ecl-view.has-footnote.is-landing .ecl-lightnote { bottom: 8px; box-shadow: none; max-width: min(700px, calc(100% - 64px)); }
-.is-phone .ecl-view.has-footnote.is-landing .ecl-landing, .ecl-view.is-phone.has-footnote.is-landing .ecl-landing { bottom: 0; top: 52px; }
+.is-phone .ecl-view.has-footnote.is-landing .ecl-landing, .ecl-view.is-phone.has-footnote.is-landing .ecl-landing, .is-phone .ecl-view.has-footnote.is-diving .ecl-landing, .ecl-view.is-phone.has-footnote.is-diving .ecl-landing { bottom: 0; top: 52px; }
 .is-phone .ecl-view.has-footnote.is-landing .ecl-lightnote, .ecl-view.is-phone.has-footnote.is-landing .ecl-lightnote { top: 4px; bottom: auto; max-width: 680px; }
 .ecl-lightnote .ecl-lightnote-x.ecl-lightnote-x:hover,.ecl-lightnote .ecl-lightnote-x.ecl-lightnote-x:focus-visible { color: rgb(var(--ecl-ink, 235,235,235)); }
 
@@ -1638,3 +1649,48 @@ body.is-phone.ecl-themed .HyperMD-list-line-4 { padding-inline-start: 48px !impo
 .ecl-ti .ecl-ti-x { flex: none; margin-left: auto; width: auto; height: auto; min-width: 0; padding: 0 4px; background: transparent; border: 0; border-radius: 0; box-shadow: none; font-size: 18px; line-height: 1; color: rgba(var(--ecl-ink), .5); cursor: pointer; }
 .ecl-ti-x:hover { color: rgb(var(--ecl-accent)); }
 .ecl-t-time .ecl-ti-basis, .ecl-t-time .ecl-ti-empty { margin-left: 0; }
+
+/* ---- Today's calendar: month grid, and the phone's week agenda ---- */
+.ecl-m { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid rgba(var(--ecl-ink), .14); }
+.ecl-m-dow { padding: 8px 8px 6px; font-size: 10px; color: rgba(var(--ecl-ink), .64); border-bottom: 1px solid rgba(var(--ecl-ink), .14); }
+.ecl-m-d { position: relative; display: flex; flex-direction: column; gap: 3px; min-width: 0; min-height: var(--ecl-mrow, 62px); padding: 7px 8px 6px; box-sizing: border-box; overflow: hidden; cursor: pointer; border-left: 1px solid rgba(var(--ecl-ink), .06); border-bottom: 1px solid rgba(var(--ecl-ink), .06); }
+.ecl-m-d:hover { background: rgba(var(--ecl-ink), .05); }
+.ecl-m-d:focus-visible { outline: 2px solid rgba(var(--ecl-accent), .85); outline-offset: -2px; }
+.ecl-m-d.is-out { opacity: .38; }
+.ecl-m-d.is-past:not(.is-out) { opacity: .62; }
+.ecl-m-d.is-today { background: rgba(var(--ecl-accent), .09); box-shadow: inset 0 2px 0 rgb(var(--ecl-accent)); }
+.ecl-m-hd { display: flex; align-items: center; gap: 8px; }
+.ecl-m-dn { font: 400 19px/1 var(--ecl-serif, Georgia, serif); color: rgba(var(--ecl-ink), .94); }
+.ecl-m-d.is-today .ecl-m-dn { color: rgb(var(--ecl-accent)); }
+.ecl-m-mo { font-size: 9.5px; color: rgba(var(--ecl-ink), .6); }
+.ecl-m-s, .ecl-m-due { font-size: 11px; line-height: 1.25; padding: 2px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ecl-m-s { color: rgba(var(--ecl-ink), .92); border-left: 2px solid rgb(var(--tone, var(--ecl-ink))); background: rgba(var(--ecl-ink), .075); }
+.ecl-m-due { color: rgb(var(--ecl-accent)); border-left: 2px solid rgb(var(--ecl-accent)); background: rgba(var(--ecl-accent), .1); }
+.ecl-m-due.is-overdue { color: var(--ecl-warn, rgb(var(--ecl-accent))); border-left-color: var(--ecl-warn, rgb(var(--ecl-accent))); background: rgba(var(--ecl-ink), .05); }
+.ecl-m-more { font-size: 10.5px; letter-spacing: .04em; color: rgba(var(--ecl-ink), .62); }
+.ecl-m-dots { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.ecl-m-dot { width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--tone, var(--ecl-ink))); }
+.ecl-m-dot.is-due { border-radius: 1px; background: rgb(var(--ecl-accent)); }
+.is-compact .ecl-m-dow { padding: 6px 0 5px; text-align: center; }
+.is-compact .ecl-m-d { padding: 5px 3px 4px; align-items: center; gap: 4px; }
+.is-compact .ecl-m-hd { gap: 3px; flex-direction: column; }
+.is-compact .ecl-m-dn { font-size: 16px; }
+.is-compact .ecl-w-nd { width: 5px; height: 5px; }
+.ecl-ag { border-top: 1px solid rgba(var(--ecl-ink), .14); }
+.ecl-ag-d { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 10px; padding: 8px 0; min-height: 46px; box-sizing: border-box; border-bottom: 1px solid rgba(var(--ecl-ink), .08); }
+.ecl-ag-d.is-past { opacity: .55; }
+.ecl-ag-hd .ecl-caps { font-size: 10px; color: rgba(var(--ecl-ink), .64); }
+.ecl-ag-hd.is-link { cursor: pointer; }
+.ecl-ag-hd:focus-visible, .ecl-ag-i:focus-visible { outline: 2px solid rgba(var(--ecl-accent), .85); outline-offset: 2px; }
+.ecl-ag-d.is-today .ecl-caps, .ecl-ag-d.is-today .ecl-w-dn { color: rgb(var(--ecl-accent)); }
+.ecl-ag-items { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ecl-ag-i { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-height: 28px; padding: 4px 0 4px 10px; box-sizing: border-box; cursor: pointer; font-size: 13.5px; border-left: 2px solid rgb(var(--tone, var(--ecl-accent))); background: rgba(var(--ecl-ink), .05); }
+.ecl-ag-i small { flex: none; padding-right: 8px; font-size: 11.5px; color: rgba(var(--ecl-ink), .66); }
+.ecl-ag-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ecl-ag-i.is-due { color: rgb(var(--ecl-accent)); background: rgba(var(--ecl-accent), .09); }
+.ecl-ag-i.is-overdue { color: var(--ecl-warn, rgb(var(--ecl-accent))); }
+.ecl-ag-none { font-size: 12.5px; font-style: italic; color: rgba(var(--ecl-ink), .46); padding-top: 2px; }
+.ecl-t-cal .ecl-w-top { margin-bottom: 10px; }
+.ecl-t-cal .ecl-w-legend { gap: 14px; font-size: 9.5px; }
+.ecl-t-cal .ecl-w-title { font-size: 11px; }
+.ecl-w-title .ecl-w-gold { white-space: pre; }

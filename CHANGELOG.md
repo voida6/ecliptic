@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2
+
+- New orbits: moons move on their own paths around the planet.
+- Opening a folder dives into its moon instead of flying to a page.
+- Today's moon now moves: its surface turns slowly under the light, and it shows the day's phase.
+- Calendar: week and month views on Today, and a calendar on the phone.
+- Smoother dive on phones. Home no longer comes back blank after leaving Today on a phone.
+- Fixes: Today opens in an empty vault on phones; the assessment folders under "Before it's due" open their page; the week and calendar dates stay right across daylight saving changes; reduced motion keeps Home drawn.
+
 ## 0.1.1
 
 - Ticking a task on Today keeps your place instead of jumping back to the top (phone and desktop).

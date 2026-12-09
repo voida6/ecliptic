@@ -55,6 +55,15 @@ const TILT = 0.36; // resting camera tilt above the orbit plane
 const HOME_CLEAR = 16; // desktop home: least gap (px) between the first moon's orbit and the world's outline
 const HOME_SCALE = 1.25, HOME_WIDE = 1.04; // desktop home: size of the system vs before, and how much more of the pane's width its outer orbit may take
 const DIAL_TILT = 0.5; // phone: looking further down, so the one ring reads as a dial
+// Desktop home: every folder moon has its own orbit - a different small tilt (degrees) and node (the direction the orbit's
+// plane leans, degrees) per slot, fixed so a folder keeps its orbit across reloads. All of them travel the same way. The nodes
+// keep the raised half of each orbit away from the near side (it would ride up over the world) and the speed factors differ so
+// the moons overtake one another instead of marching round as one chain.
+const MOON_ORBITS = [[8.5, 100, 1.06], [5, 215, 0.84], [7.2, 150, 1.18], [4, 260, 0.93], [9, 85, 0.8], [6, 190, 1.12], [7.6, 125, 0.88], [4.6, 235, 1.0], [6.4, 170, 1.09], [5.2, 110, 0.86], [8, 245, 1.15], [4.4, 200, 0.95]].map(([t, n, sp]) => {
+  const a = (t * Math.PI) / 180, b = (n * Math.PI) / 180;
+  return { si: Math.sin(a), ci: Math.cos(a), sn: Math.sin(b), cn: Math.cos(b), sp };
+});
+const FLAT_ORBIT = { si: 0, ci: 1, sn: 0, cn: 1, sp: 1 }; // the phone's dial keeps one flat ring
 const DIAL_CARD = 270; // phone: height of the selected section's card
 const STAGE_UP = 1.5, STAGE_GAP = 60; // phone: the dial's centre sits this many R below the date; the snap row starts this many px under the front moon
 const SUN = norm([-0.85, 0.42, 0.32]); // light from the upper left, slightly in front
@@ -429,7 +438,7 @@ class EclipticScene {
     // observer's own callback can change the host's size again, which logs "ResizeObserver loop completed with undelivered notifications".
     this.ro = new ResizeObserver(() => {
       if (this._roRaf) return;
-      this._roRaf = requestAnimationFrame(() => { this._roRaf = 0; this.resize(); this.start(); });
+      this._roRaf = requestAnimationFrame(() => { this._roRaf = 0; this.resized(); });
     });
     this.ro.observe(host);
     this._wake = () => this.start(); // the window came back (shown or focused)
@@ -513,7 +522,7 @@ class EclipticScene {
   // The phone's choice: -1 is Today, else the section at the front of the dial.
   dialSelIndex() { return this.dialToday ? -1 : this.dialIndex(); }
   // The item index `open` wants (sections.length is the Today moon).
-  dialSel() { return this.dialToday ? this.sections.length : this.dialIndex(); }
+  dialSel() { return this.dialToday || !this.sections.length ? this.sections.length : this.dialIndex(); }
   selectDial(i, fromRow) {
     this.dialShown = -9;
     if (i < 0) { this.dialToday = true; this.todayYaw = this.yaw; }
@@ -580,7 +589,9 @@ class EclipticScene {
     if (cc && now - cc.t < (now < (this.rowLock || 0) + 250 ? 0 : 300)) return cc.v;
     const ch = this.rowEl && this.rowEl.children[j], cv = ch && ch.querySelector("canvas");
     let v = null;
-    if (cv) { const a = cv.getBoundingClientRect(), b = this.canvas.getBoundingClientRect(); if (a.width) v = { x: a.left + a.width / 2 - b.left, y: a.top + a.height / 2 - b.top, h: a.height }; }
+    let sc = 1;
+    if (cv) { const a = cv.getBoundingClientRect(), b = this.canvas.getBoundingClientRect(); sc = this.w ? b.width / this.w || 1 : 1; if (a.width) v = { x: (a.left + a.width / 2 - b.left) / sc, y: (a.top + a.height / 2 - b.top) / sc, h: a.height / sc }; } // sc: the scene is scaled while a dive is on it
+    if (Math.abs(sc - 1) > 0.01) return v;
     this._cd = { t: now, v, j };
     return v;
   }
@@ -590,7 +601,9 @@ class EclipticScene {
     if (cc && now - cc.t < (now < (this.rowLock || 0) + 250 ? 0 : 300)) return cc.v;
     const ch = this.rowEl && this.rowEl.children[j], nm = ch && ch.querySelector(".ecl-dial-chip-name");
     let v = null;
-    if (nm) { const a = nm.getBoundingClientRect(), b = this.canvas.getBoundingClientRect(); if (a.width) v = { x: a.left + a.width / 2 - b.left, top: a.top - b.top, rule: this.rowEl.getBoundingClientRect().bottom - b.top }; }
+    let sc = 1;
+    if (nm) { const a = nm.getBoundingClientRect(), b = this.canvas.getBoundingClientRect(); sc = this.w ? b.width / this.w || 1 : 1; if (a.width) v = { x: (a.left + a.width / 2 - b.left) / sc, top: (a.top - b.top) / sc, rule: (this.rowEl.getBoundingClientRect().bottom - b.top) / sc }; }
+    if (Math.abs(sc - 1) > 0.01) return v;
     this._cl = { t: now, v, j };
     return v;
   }
@@ -610,6 +623,7 @@ class EclipticScene {
 
   // Index sections.length is the today moon.
   item(i) {
+    if (i < 0) return null;
     if (i < this.sections.length) return this.sections[i];
     const t = this.today;
     return t && { label: "Today", recent: t.recent || [], meta: t.meta || t.long, path: t.path, isToday: true };
@@ -753,10 +767,10 @@ class EclipticScene {
 
   // A moon's wake: a short fading dust trail along its orbit, so the motion reads.
   wake(i, ink, alpha, side) {
-    const g = this.ctx, R = this.geo.R, r = this.geo.orbits[i] * R, s = this.sections[i], on = i === this.hover;
+    const g = this.ctx, R = this.geo.R, r = this.geo.orbits[i % this.geo.orbits.length] * R, s = this.sections[i], on = i === this.hover;
     const len = 1.3;
     for (let k = 0; k <= 44; k++) {
-      const t = k / 44, a = s.phase - len * (1 - t), p = this.project(r * Math.cos(a), 0, r * Math.sin(a));
+      const t = k / 44, a = s.phase - len * (1 - t), p = this.moonOrbitAt(i, r, a);
       if (side === "back" ? p.z >= 0 : p.z < 0) continue;
       g.fillStyle = `rgba(${ink},${(0.02 + (on ? 0.45 : 0.3) * t * t) * alpha})`;
       g.fillRect(p.x - 0.5, p.y - 0.5, 1, 1);
@@ -786,11 +800,13 @@ class EclipticScene {
     document.removeEventListener("visibilitychange", this._wake);
     window.removeEventListener("focus", this._wake);
     this.canvas.remove();
+    if (this.kbEl) this.kbEl.remove();
     this.card.remove();
     if (this.emptyBtn) this.emptyBtn.remove();
     if (this.emptyNew) this.emptyNew.remove();
     this.dialEl.remove();
     window.clearTimeout(this.rowT);
+    window.clearTimeout(this.dialFitT);
     this.rowEl.remove();
   }
 
@@ -863,7 +879,10 @@ class EclipticScene {
       // The card is a fixed height at the bottom with the snap row of moons
       // above it; the dial is centred in the space between the date pill and the row.
       const nb = obsidian.Platform.isPhone && document.querySelector(".mobile-navbar");
-      const navClear = nb ? Math.max(0, Math.round(this.host.getBoundingClientRect().bottom - nb.getBoundingClientRect().top) + 8 - 16) : 0;
+      // A dive scales and moves the host, and a rect read then is the scaled one (the card ended up thousands of px off screen): keep the last clear.
+      const moving = !!(this.host.style.transform && this.host.style.transform !== "none");
+      const navClear = moving && this.navClear != null ? this.navClear : nb ? Math.max(0, Math.round(this.host.getBoundingClientRect().bottom - nb.getBoundingClientRect().top) + 8 - 16) : 0;
+      if (!moving) this.navClear = navClear;
       const bot = h - navClear;
       const cardTop0 = bot - 16 - DIAL_CARD, rowTop0 = cardTop0 - 66;
       const R = Math.max(30, Math.min(w / 5.2, (rowTop0 - 80) / 2.6));
@@ -927,7 +946,7 @@ class EclipticScene {
     // move out while the outermost stays put (they pack a little closer, down to MIN_STEP); if that is not enough the
     // world's own body gets smaller (to BODY_MIN at most). The system and its names keep their size either way.
     const MIN_STEP = 0.1, BODY_MIN = 0.72, last = n - 1, tz = Math.max(0.2, Math.sin(this.tilt));
-    const clear0 = this.orbitClear(0);
+    const clear0 = this.orbitClear();
     if (clear0 < HOME_CLEAR - 1 && last > 0) {
       const room = orbits[last] - last * MIN_STEP - orbits[0];
       const dm = Math.max(0, Math.min(room, (HOME_CLEAR - clear0) / (this.geo.R * tz)));
@@ -938,45 +957,48 @@ class EclipticScene {
       }
     }
     for (let it = 0; it < 10; it++) {
-      const clear = this.orbitClear(0);
+      const clear = this.orbitClear();
       if (clear >= HOME_CLEAR - 1 || this.geo.bk <= BODY_MIN) break;
       const PR = this.geo.R * this.bodySize(this.world);
       this.geo.bk = Math.max(BODY_MIN, this.geo.bk * Math.max(0.85, 1 - (HOME_CLEAR - clear) / Math.max(1, PR * 2.4)));
     }
   }
 
-  // Smallest screen distance (px) from the near half of orbit `oi` to the world's outline; negative when it overlaps.
-  orbitClear(oi) {
+  // Smallest screen distance (px) from the near half of any moon's orbit (each has its own tilt) to the world's outline; negative when it overlaps.
+  orbitClear() {
     // Measured at the resting camera, so a fit run mid-travel (tilt swinging) gives the same answer as one at rest.
     const tilt = this.tilt; this.tilt = this.restTilt || TILT;
-    try { return this.orbitClearAt(oi); } finally { this.tilt = tilt; }
+    try { return this.orbitClearAt(); } finally { this.tilt = tilt; }
   }
 
-  orbitClearAt(oi) {
+  orbitClearAt() {
     const s = this.geo.R * this.bodySize(this.world), c = this.project(0, 0, 0), poly = this.planetClear(c, s, true);
-    const ro = this.geo.orbits[oi] * this.geo.R;
+    const slots = Math.max(1, Math.min(this.sections.length, MOON_ORBITS.length));
     let worst = 1e9;
-    for (let j = 0; j < 180; j++) {
-      const a = (j / 180) * TAU, p = this.project(ro * Math.cos(a), 0, ro * Math.sin(a));
-      if (p.z < 0) continue;
-      let d = 1e9, inside = false;
-      for (let i = 0, k = poly.length - 1; i < poly.length; k = i++) {
-        const A = poly[i], B = poly[k], vx = B.x - A.x, vy = B.y - A.y;
-        const t = Math.max(0, Math.min(1, ((p.x - A.x) * vx + (p.y - A.y) * vy) / (vx * vx + vy * vy || 1)));
-        d = Math.min(d, Math.hypot(p.x - A.x - t * vx, p.y - A.y - t * vy));
-        if ((A.y > p.y) !== (B.y > p.y) && p.x < (B.x - A.x) * (p.y - A.y) / (B.y - A.y) + A.x) inside = !inside;
+    for (let oi = 0; oi < slots; oi++) {
+      const ro = this.geo.orbits[oi % this.geo.orbits.length] * this.geo.R;
+      for (let j = 0; j < 120; j++) {
+        const a = (j / 120) * TAU, p = this.moonOrbitAt(oi, ro, a);
+        if (p.z < 0) continue;
+        let d = 1e9, inside = false;
+        for (let i = 0, k = poly.length - 1; i < poly.length; k = i++) {
+          const A = poly[i], B = poly[k], vx = B.x - A.x, vy = B.y - A.y;
+          const t = Math.max(0, Math.min(1, ((p.x - A.x) * vx + (p.y - A.y) * vy) / (vx * vx + vy * vy || 1)));
+          d = Math.min(d, Math.hypot(p.x - A.x - t * vx, p.y - A.y - t * vy));
+          if ((A.y > p.y) !== (B.y > p.y) && p.x < (B.x - A.x) * (p.y - A.y) / (B.y - A.y) + A.x) inside = !inside;
+        }
+        worst = Math.min(worst, inside ? -d : d);
       }
-      worst = Math.min(worst, inside ? -d : d);
     }
     return worst;
   }
 
   // Re-run the home fit after the label room changed; rebuild the planet only if the size moved.
   refitHome() {
-    if (this.dialMode || !this.w) return;
+    if (this.dialMode || !this.w || !this.host.isConnected) return;
     const was = this.geo && this.geo.R, wbk = this.geo && this.geo.bk;
     this.fitGeo();
-    if (was !== this.geo.R || wbk !== this.geo.bk) { for (const l of [this.planetLayer, this.oldLayer]) l._css = 0; this.buildPlanet(); this.drawPlanet(); }
+    if (was !== this.geo.R || wbk !== this.geo.bk) { for (const l of [this.planetLayer, this.oldLayer]) l._css = 0; this.buildPlanet(); this.drawPlanet(); if (this.reduced) this.draw(); }
   }
 
   makeStars() {
@@ -1312,7 +1334,18 @@ class EclipticScene {
     return !document.hasFocus() && !this.flight && this.fade >= 1 && !this.drag;
   }
 
+  // The host changes size when a page opens (the phone's header hides) and changes back when it closes. Rebuilding the planet and
+  // stars for that cost a 100 ms stall mid-dive each way, so a covered scene is not resized then: it is checked when it wakes, and
+  // resized only if the size really differs from the one it was built for.
+  resized() {
+    if (this.paused) { this._roLate = true; return; }
+    this._roLate = false;
+    if (this.host.clientWidth === this.w && this.host.clientHeight === this.h) { this.start(); return; }
+    this.resize(); this.start();
+  }
+
   start() {
+    if (this._roLate && !this.paused) this.resized();
     if (this.raf) return;
     const tick = (now) => {
       this.raf = 0;
@@ -1345,9 +1378,9 @@ class EclipticScene {
     if (!this.dialMode) this.sections.forEach((s, i) => {
       if (i === this.hover) return; // hold still while hovered
       const r = orbits[i % orbits.length];
-      s.phase += dt * 0.55 * Math.pow(r / orbits[0], -1.5) * 0.25 * (this.amb ? this.amb.speed : 2.6);
+      s.phase += dt * 0.55 * Math.pow(r / orbits[0], -1.5) * 0.25 * (this.amb ? this.amb.speed : 2.6) * MOON_ORBITS[i % MOON_ORBITS.length].sp * (s.boost || 1);
     });
-    if (this.dialMode && this.dialToday) {
+    if (this.dialMode && (this.dialToday || !this.sections.length)) {
       // Chosen on the phone, Today's moon comes round to the near side, half a step beside the front slot, so it is never behind the planet.
       const lab = !this.sections.length ? this.chipLabel(0) : null;
       const want = lab ? this.phaseAtX(lab.x) : this.yaw + Math.PI / 2 - this.dialStep() / 2, d =((want - this.moonPhase + Math.PI) % TAU + TAU) % TAU - Math.PI;
@@ -1358,7 +1391,7 @@ class EclipticScene {
       if (this.hover !== this.sections.length) this.moonT += dt * 0.05;
       this.moonPhase = Math.PI / 2 + 1.15 * Math.sin(this.moonT);
     }
-    if (!this.dialMode) this.spreadMoons();
+    if (!this.dialMode) this.passMoons(dt);
     if (this.fade < 1) {
       this.fade = Math.min(1, this.fade + dt / SWITCH_S);
       this.applyCss();
@@ -1410,36 +1443,49 @@ class EclipticScene {
     }
   }
 
-  // The folder moons and Today's moon turn at their own speeds, so left alone they drift into clumps.
-  // Keep a minimum angular gap between neighbours round the ring: a moon that catches another is held
-  // back (and the other nudged on) rather than passing over it.
-  spreadMoons() {
-    const n = this.sections.length;
-    if (n < 1) return;
-    const body = this.sections.map((s) => ({ s, k: "phase" })); body.push({ s: this, k: "moonPhase" });
-    const m = body.length, gap = Math.min(0.8, 0.7 * TAU / m), held = this.hover, today = m - 1; // Today's moon (last) keeps its own course
-    const pos = (b) => ((b.s[b.k] % TAU) + TAU) % TAU;
-    for (let pass = 0; pass < 3; pass++) {
-      const ord = body.map((b, i) => ({ b, i, p: pos(b) })).sort((a, c) => a.p - c.p);
-      let moved = false;
-      for (let q = 0; q < m; q++) {
-        const a = ord[q], b = ord[(q + 1) % m], d = (b.p - a.p + TAU) % TAU || (m > 1 ? 0 : TAU), def = gap - d;
-        if (m < 2 || def <= 0) continue;
-        const ha = a.i === held || a.i === today, hb = b.i === held || b.i === today;
-        if (ha && hb) continue;
-        a.b.s[a.b.k] -= ha ? 0 : hb ? def : def / 2;
-        b.b.s[b.b.k] += hb ? 0 : ha ? def : def / 2;
-        moved = true;
-      }
-      if (!moved) break;
+  // The folder moons turn at their own speeds on their own tilted orbits, so they overtake one another and the orbits cross.
+  // Only a real overlap on screen is acted on: where a moon would sit on another (Today's moon included), the faster
+  // of the two is eased on a little (up to half as fast again) so it clears the other sooner. Slowing it instead only held the
+  // two on top of each other for longer, and held every moon behind its neighbour into the old marching line. A hovered moon
+  // stands still and Today's keeps its own near-side swing, so they only ever get passed.
+  passMoons(dt) {
+    const secs = this.sections, n = secs.length;
+    if (!n) return;
+    const o0 = this.geo.orbits[0], pts = this._pm || (this._pm = []);
+    for (let i = 0; i <= n; i++) {
+      const s = secs[i], p = this.dotPos(i), cur = pts[i] || (pts[i] = {});
+      cur.x = p.x; cur.y = p.y;
+      cur.r = (i < n ? this.moonR(s) : 8.2) * 0.9;
+      // along-orbit speed (the angular rate times the radius), 0 for a moon that stands still
+      cur.v = i === n || i === this.hover ? 0 : Math.pow(this.geo.orbits[i % this.geo.orbits.length] / o0, -0.5) * MOON_ORBITS[i % MOON_ORBITS.length].sp;
     }
+    for (let i = 0; i < n; i++) {
+      const s = secs[i], a = pts[i];
+      let tgt = 1;
+      if (i !== this.hover) for (let j = 0; j <= n; j++) {
+        if (j === i) continue;
+        const b = pts[j];
+        if (a.v <= b.v) continue; // only the faster moon makes way
+        const D = a.r + b.r + 4, S = D * 1.4, d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (d < S) tgt = Math.max(tgt, 1 + 0.5 * smoothstep((S - d) / (S - D)));
+      }
+      const cur = s.boost || 1;
+      s.boost = cur + (tgt - cur) * (1 - Math.exp(-dt * (tgt > cur ? 5 : 2.5)));
+    }
+  }
+
+  // A point on folder moon `i`'s own orbit (radius `r` px, phase `ph`): the orbit's plane is tilted by a small angle about a
+  // line at its node, so the ellipses cross. The phone's dial keeps one flat ring.
+  moonOrbitAt(i, r, ph) {
+    const o = this.dialMode ? FLAT_ORBIT : MOON_ORBITS[i % MOON_ORBITS.length];
+    const a = r * Math.cos(ph), b = r * Math.sin(ph), z1 = b * o.ci;
+    return this.project(a * o.cn + z1 * o.sn, b * o.si, z1 * o.cn - a * o.sn);
   }
 
   dotPos(i) {
     if (i >= this.sections.length) return this.moonPos();
     const s = this.sections[i];
-    const r = this.geo.orbits[i % this.geo.orbits.length] * this.geo.R;
-    return this.project(r * Math.cos(s.phase), 0, r * Math.sin(s.phase));
+    return this.moonOrbitAt(i, this.geo.orbits[i % this.geo.orbits.length] * this.geo.R, s.phase);
   }
 
   moonPos() {
@@ -1449,7 +1495,7 @@ class EclipticScene {
 
   // An orbit line. side "back" or "front" draws only that half, so the far
   // half can pass behind the planet and the near half in front of it.
-  ellipse(r, ink, alpha, width, side) {
+  ellipse(r, ink, alpha, width, side, oi) {
     const g = this.ctx, R = this.geo.R;
     g.strokeStyle = `rgba(${ink},${alpha})`;
     g.lineWidth = width;
@@ -1459,12 +1505,13 @@ class EclipticScene {
     this.project(0, 0, 0);
     const f = this.focus, fx = f ? f.x : 0, fy = f ? f.y : 0, cx = this.cx(), cy = this.cy();
     const memo = this._ellMemo || (this._ellMemo = new Map());
-    let e = memo.get(r);
+    const mk = oi == null ? r : r + 1000 * (oi + 1); // a moon's own tilted orbit is kept apart from a flat ring of the same radius
+    let e = memo.get(mk);
     if (!e || e.ver !== this._pose.ver || e.R !== R || e.cx !== cx || e.cy !== cy || e.k !== this.k || e.fx !== fx || e.fy !== fy) {
-      if (!e) { if (memo.size > 24) memo.clear(); e = { px: new Float64Array(201), py: new Float64Array(201), pz: new Float64Array(201) }; memo.set(r, e); }
+      if (!e) { if (memo.size > 40) memo.clear(); e = { px: new Float64Array(201), py: new Float64Array(201), pz: new Float64Array(201) }; memo.set(mk, e); }
       for (let j = 0; j <= 200; j++) {
         const a = (j / 200) * TAU;
-        const p = this.project(r * R * Math.cos(a), 0, r * R * Math.sin(a));
+        const p = oi == null ? this.project(r * R * Math.cos(a), 0, r * R * Math.sin(a)) : this.moonOrbitAt(oi, r * R, a);
         e.px[j] = p.x; e.py[j] = p.y; e.pz[j] = p.z;
       }
       e.ver = this._pose.ver; e.R = R; e.cx = cx; e.cy = cy; e.k = this.k; e.fx = fx; e.fy = fy;
@@ -1550,13 +1597,14 @@ class EclipticScene {
       // AA6: with no folders the far half of the track is left out (it only showed through the ring's dust); the near half passes in front.
       if (this.dialMode) { if (side === "back" && !this.sections.length) return; this.ellipse(this.geo.orbits[0], ink, 0.11 * (0.4 + 0.6 * calm), 0.8, side); return; }
       // One faint line per moon; the hovered moon's is a little clearer.
-      for (let i = 0; i < n; i++) this.ellipse(this.geo.orbits[i], ink, (i === this.hover ? 0.3 : 0.03) * (0.4 + 0.6 * calm) * fogK(i), 0.7, side);
+      const nm = this.sections.length;
+      for (let i = 0; i < nm; i++) this.ellipse(this.geo.orbits[i % this.geo.orbits.length], ink, (i === this.hover ? 0.3 : 0.03) * (0.4 + 0.6 * calm) * fogK(i % n), 0.7, side, i);
       const deb = this.amb ? this.amb.debris : 1;
       if (!deb) return;
       const da = Math.min(1, 0.55 + 0.35 * deb) * (0.4 + 0.6 * calm);
       this.drawDebris(ink, da * fogK(0.7), side);
       this.drawBelt(ink, accent, da * fogK(0.3), side);
-      for (let i = 0; i < n; i++) this.wake(i, ink, da * fogK(i), side);
+      for (let i = 0; i < nm; i++) this.wake(i, ink, da * fogK(i % n), side);
     };
     orbits("back");
     // The moons: depth decides size and dimness; the far half goes behind the planet, the near half in front.
@@ -1890,6 +1938,23 @@ class EclipticScene {
     }
   }
 
+  // Screen offsets (from the world's centre) of points all round every folder moon's orbit, kept while the camera, size and centre are unchanged.
+  ringOutline(c) {
+    this.project(0, 0, 0);
+    const { orbits, R } = this.geo, f = this.focus, nS = Math.max(1, Math.min(this.sections.length, 12)), P = 48;
+    const key = `${this._pose.ver}|${R}|${c.x}|${c.y}|${this.k}|${f ? f.x + "," + f.y : ""}|${nS}|${orbits[0]}|${orbits[orbits.length - 1]}|${this.dialMode}`;
+    let o = this._ring;
+    if (o && o.key === key) return o;
+    if (!o || o.x.length < nS * P) o = this._ring = { key, n: 0, x: new Float64Array(12 * P), y: new Float64Array(12 * P) };
+    let n = 0;
+    for (let i = 0; i < nS; i++) {
+      const ro = orbits[i % orbits.length] * R;
+      for (let k = 0; k < P; k++) { const q = this.moonOrbitAt(i, ro, (k / P) * TAU); o.x[n] = q.x - c.x; o.y[n] = q.y - c.y; n++; }
+    }
+    o.n = n; o.key = key;
+    return o;
+  }
+
   // Names hang around the outside of the whole system on a ring of their own, each near its moon's
   // angle. They keep the moons' order around the system and are spread along the ring only as far as
   // it takes for no label to touch another label or another leader, so leaders stay short and never
@@ -1933,12 +1998,12 @@ class EclipticScene {
     const snap = this.reduced || !!this.flight;
 
     // The ring the names sit on: the outermost orbit's screen extent plus room.
-    const { orbits, R } = this.geo, no = Math.min(this.sections.length, orbits.length) || 1, ro = orbits[no - 1] * R;
+    const { orbits, R } = this.geo, no = Math.min(this.sections.length, orbits.length) || 1;
+    // The outlines of every moon's orbit (each is tilted a little, so the outer one is not always the widest or tallest); they only
+    // change with the camera, the size or the centre, so they are projected once and kept while those stay as they were.
+    const ring = this.ringOutline(c);
     let hw = 0, hh = 0;
-    for (let k = 0; k < 24; k++) {
-      const q = this.project(ro * Math.cos((k / 24) * TAU), 0, ro * Math.sin((k / 24) * TAU));
-      hw = Math.max(hw, Math.abs(q.x - c.x)); hh = Math.max(hh, Math.abs(q.y - c.y));
-    }
+    for (let k = 0; k < ring.n; k++) { hw = Math.max(hw, Math.abs(ring.x[k])); hh = Math.max(hh, Math.abs(ring.y[k])); }
     const list = [];
     for (const m of items) {
       const sec = m.today ? null : this.sections[m.i];
@@ -1964,9 +2029,8 @@ class EclipticScene {
     // name lands on its own moon. If the pane has no room for that, fitGeo shrinks the system (at rest only).
     const mr = Math.max(8, ...items.map((m) => m.ring || 0)) + 10 * ks;
     let bxNeed = hw * 0.6;
-    for (let k = 0; k < 48; k++) {
-      const q = this.project(ro * Math.cos((k / 48) * TAU), 0, ro * Math.sin((k / 48) * TAU));
-      const dx = q.x - c.x, dy = q.y - c.y, d = Math.hypot(dx, dy) || 1, X = Math.abs(dx) * (1 + mr / d), Y = Math.abs(dy) * (1 + mr / d);
+    for (let k = 0; k < ring.n; k++) {
+      const dx = ring.x[k], dy = ring.y[k], d = Math.hypot(dx, dy) || 1, X = Math.abs(dx) * (1 + mr / d), Y = Math.abs(dy) * (1 + mr / d);
       if (Y < by * 0.985) bxNeed = Math.max(bxNeed, X / Math.sqrt(1 - (Y / by) ** 2));
     }
     if (!this.flight && this.k === 1 && !this.drag && R > 0) {
@@ -2478,7 +2542,11 @@ class EclipticScene {
       if (sel >= 0) el(rows, "div", "ecl-dial-more", (s.count || 0) - rowEls.length > 0 ? `View all ${s.count} notes ›` : `Open ${s.label} ›`);
     };
     sayMore();
-    if (!lone && box.clientHeight > 60) {
+    if (!lone && box.clientHeight > 60 && this.w && this.canvas.getBoundingClientRect().width > this.w * 1.01) {
+      // A dive has the scene scaled: rects are not the card's own pixels, so the fit waits until it is back.
+      window.clearTimeout(this.dialFitT);
+      this.dialFitT = window.setTimeout(() => { this.dialShown = -9; }, 250);
+    } else if (!lone && box.clientHeight > 60) {
       // The card's own height, and the floating toolbar (--ecl-nav-clear) that sits over the pane's foot: rows stop above whichever comes first.
       const probe = document.body.createDiv(); probe.addClass("ecl-probe");
       const navClear = probe.offsetHeight; probe.remove();
@@ -2664,7 +2732,7 @@ class EclipticScene {
       if (this.onDate(x, y)) { this.nextWorld(); return; }
       const i = this.hitTest(x, y);
       if (i >= 0) {
-        if (i === this.sections.length) { if (this.dialToday) this.open(i); else this.selectDial(-1); }
+        if (i === this.sections.length) { if (this.dialToday || !this.sections.length) this.open(i); else this.selectDial(-1); }
         else if (!this.dialToday && i === this.dialIndex()) this.open(i);
         else this.selectDial(i);
       }
@@ -2688,7 +2756,7 @@ class EclipticScene {
     if (i === this.hover) return;
     this.hover = i;
     if (i < 0) { this.card.classList.remove("is-on"); this.cardRect = null; }
-    else { this.renderCard(); this.card.classList.add("is-on"); }
+    else { this.renderCard(); this.card.classList.add("is-on"); if (this.onHover) this.onHover(i); }
     if (this.reduced) this.draw();
   }
 
@@ -3555,7 +3623,7 @@ function renderFolder(view, host, d, sliced) {
       detectEl.createSpan({ text: `Create ${fname}/${fname}.md to remember this? ` });
       link("Create", async () => {
         const type = askCreate; askCreate = "";
-        try { const f = await plugin.app.vault.create(`${d.tpath}/${fname}.md`, type === "auto" ? "" : `---\necliptic: ${type}\n---\n`); view.renderSection(); plugin.pendingType = plugin.pendingType || new Map(); if (f && type !== "auto") { plugin.pendingType.set(d.tpath, type); window.setTimeout(() => plugin.pendingType.delete(d.tpath), 4000); } } catch (e) { new obsidian.Notice("Could not create the folder note"); fillDetect(); }
+        try { const f = await plugin.app.vault.create(`${d.tpath}/${fname}.md`, type === "auto" ? "" : `---\necliptic: ${type}\n---\n`); plugin.pendingType = plugin.pendingType || new Map(); if (f && type !== "auto") { plugin.pendingType.set(d.tpath, type); window.setTimeout(() => plugin.pendingType.delete(d.tpath), 4000); } view.renderSection(); } catch (e) { new obsidian.Notice("Could not create the folder note"); fillDetect(); }
       });
       detectEl.createSpan({ cls: "ecl-f-dsep", text: " · " });
       link("Cancel", () => { askCreate = ""; detectOpen = false; fillDetect(); });
@@ -3805,7 +3873,7 @@ function renderFolder(view, host, d, sliced) {
     if (monthN(mY, mM) < lo) mM++;
     const addMonth = (n, txt, edge) => { axPlot.createSpan({ cls: "ecl-caps ecl-f-eb-mo" + (edge ? " is-edge" : ""), text: txt }).style.left = pc(n) + "%"; if (!edge) ov.createDiv("ecl-f-eb-mline").style.left = pc(n) + "%"; };
     if (pc(monthN(mY, mM)) > 14) addMonth(lo, fmtDay(new Date(mY, mM - 1, 1), { month: "short" }), true);
-    for (; monthN(mY, mM) <= hi; mM++) addMonth(monthN(mY, mM), fmtDay(new Date(mY, mM, 1), { month: "short" }));
+    for (let nm = 0; monthN(mY, mM) <= hi && nm < 36; mM++, nm++) addMonth(monthN(mY, mM), fmtDay(new Date(mY, mM, 1), { month: "short" }));
     let todayLab = null;
     if (inR(tn)) {
       ov.createDiv("ecl-f-eb-today").style.left = pc(tn) + "%";
@@ -4132,7 +4200,6 @@ function renderFolder(view, host, d, sliced) {
     const hasShifts = X.shifts.length > 0;
     const hrsTxt = (m) => { const h = Math.round(m / 6) / 10; return (h % 1 ? h.toFixed(1) : String(h)) + " h"; };
     const dayWord = (iso) => { const n = dayDiff(iso, isoDay(plugin.nowDate())); return n === 0 ? "Today" : n === 1 ? "Tomorrow" : wkShort(iso); };
-    const weekWord = (o) => (o === 0 ? "This week" : o === 1 ? "Next week" : o === -1 ? "Last week" : o > 0 ? `In ${o} weeks` : `${-o} weeks ago`);
     st.weekOff = st.weekOff || 0;
     let calEl = null, hpx = 0, repaintHours = () => {}, paintCal = () => {}, calEmpty = false;
     // -- the calendar (the shared grid) --
@@ -4143,7 +4210,7 @@ function renderFolder(view, host, d, sliced) {
       paintCal = () => {
         const off = st.weekOff, n = plugin.nowDate();
         const wk = weekModel(plugin, X.shifts, [], wkMonday(off), n, false);
-        const go = (o) => { st.weekOff = o; paintCal(); repaintHours(); };
+        const go = (o) => keepFocus(calEl, () => { st.weekOff = o; paintCal(); repaintHours(); });
         hpx = wkHpx();
         const g = makeWeekGrid(view, calEl, wk, { nowMins: n.getHours() * 60 + n.getMinutes(), daily: false, weekLabel: weekWord(off), none: "Nothing rostered this week", tones,
           nav: { prev: () => go(st.weekOff - 1), next: () => go(st.weekOff + 1), now: () => go(0), current: off === 0 } });
@@ -4452,6 +4519,7 @@ function renderFolder(view, host, d, sliced) {
   let lastKey = "";
   const layout = () => {
     const W = host.clientWidth, H = host.clientHeight;
+    if (!sky.isConnected) return; // the page was taken apart
     if (!W || !H) return;
     sizeCls(W);
     if (tiny() !== builtTiny) { builtTiny = tiny(); if (!st.list) keepScroll(summary); }
@@ -4498,6 +4566,7 @@ const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a
 // o: W, H, cx, cy, R, s (unit vector toward the sun), frac (lit fraction 0 to 1), ink [r,g,b], stars, seed.
 function drawPhaseMoon(ctx, o) { for (const _ of phaseMoonGen(ctx, o)); }
 function* phaseMoonGen(ctx, o) {
+  const an = o.anim || null; // o.anim: build the moving layers (see paintMoon) instead of the still dot field
   const K = 1 - 2 * o.frac, s = o.s, n = [-s[1], s[0]], R = o.R, R2 = R * R, ink = o.ink, cx = o.cx, cy = o.cy;
   const col = (a) => `rgba(${ink[0]},${ink[1]},${ink[2]},${a.toFixed(3)})`;
   ctx.clearRect(0, 0, o.W, o.H);
@@ -4522,12 +4591,15 @@ function* phaseMoonGen(ctx, o) {
     if ((i & 127) === 127) yield;
     const px = rs() * o.W, py = rs() * o.H, rad = 0.3 + Math.pow(rs(), 5) * 1.1, a = 0.1 + Math.pow(rs(), 2.2) * 0.55, q = sq(px, py), keep = rs();
     if ((px - cx) * (px - cx) + (py - cy) * (py - cy) < R2 || keep > q) continue;
-    ctx.fillStyle = col(a * (0.4 + 0.6 * q)); ctx.beginPath(); ctx.arc(px, py, rad, 0, TAU); ctx.fill();
+    const sa = a * (0.4 + 0.6 * q);
+    // Alive moon: a sparse few of the brighter stars are kept apart (not in the still layer) so the animator can twinkle them.
+    if (an && sa > 0.2 && ((Math.imul(i, 2654435761) >>> 0) % 1000) < 380) { an.stars.push({ x: px, y: py, r: rad, a: sa, ph: ((Math.imul(i, 40503) >>> 0) % 628) / 100, sp: 0.45 + ((Math.imul(i, 69069) >>> 0) % 100) / 100 * 0.8 }); continue; }
+    ctx.fillStyle = col(sa); ctx.beginPath(); ctx.arc(px, py, rad, 0, TAU); ctx.fill();
   }
   // The dot field: dense and bright on the lit side, a very faint earthshine on the night side.
   const l = Math.max(0, cx - R), r = Math.min(o.W, cx + R), t = Math.max(0, cy - R), b = Math.min(o.H, cy + R), w = r - l, h = b - t;
   const rnd = todayRng(o.seed || 3), N = Math.round(w * h * 0.75);
-  for (let i = 0; i < N; i++) {
+  for (let i = 0; i < (an ? 0 : N); i++) {
     if ((i & 4095) === 4095) yield;
     const x = l + rnd() * w, y = t + rnd() * h, dx = x - cx, dy = y - cy, r2 = (dx * dx + dy * dy) / R2;
     if (r2 >= 1) continue;
@@ -4560,6 +4632,7 @@ function* phaseMoonGen(ctx, o) {
     }
     ctx.fillStyle = col(a); ctx.beginPath(); ctx.arc(x, y, rr, 0, TAU); ctx.fill();
   }
+  if (an) yield* moonLayers(an, o, { l, r, t, b, K, s, n, R, R2, cx, cy, soft, ev, newish, qf, sq, sqN });
   // A faint limb so the night side reads as a dark disc, then the terminator.
   const seg = function* (pt, t0, t1, step, alpha, lw) {
     ctx.lineWidth = lw; ctx.lineCap = "round";
@@ -4581,6 +4654,204 @@ function* phaseMoonGen(ctx, o) {
     yield* seg((k) => { const uu = K * Math.cos(k), ww = Math.sin(k); return { x: cx + R * (uu * s[0] + ww * n[0]), y: cy + R * (uu * s[1] + ww * n[1]) }; },
       -Math.PI / 2, Math.PI / 2, 0.004, (k) => (soft ? 0.85 : 0.7) * edge * (0.35 + 0.65 * Math.cos(k)), 1.15);
   }
+}
+
+// ---- The living moon (T1) ---------------------------------------------------------------------------------------------------------
+// The still moon is one stipple drawn once. The living one is built once too, as layers, and only composited afterwards (about 30 times a second):
+//  - tiers: a wide tile of stipple (maria = sparser and dimmer, highlands = fuller) cut into three density tiers; each tier is multiplied by the
+//    lighting mask of the old still field (same density and brightness map: sparse at the terminator, quiet mid-field, faint earthshine) and the tile
+//    slides sideways under the masks, so the surface turns while the light stays where it is;
+//  - edge: two sets of dots along the terminator that swap in and out in antiphase, a slow breathing of the dot density at the shadow edge;
+//  - stars: a few of the brighter background stars twinkle (the rest stay in the still layer).
+// moonLayers builds them (a generator, so it can be sliced like the still one); paintMoon wires it up; startMoonAnim is the player.
+const MOON_TIERS = [0, 0.12, 0.35, 1], MOON_PAD = 4, MOON_DRIFT_S = 260; // MOON_DRIFT_S: seconds for the surface to slide once across the disc
+function* moonLayers(an, o, g) {
+  const { l, r, t, b, K, s, n, R, R2, cx, cy, soft, ev, newish, qf, sq, sqN } = g, dpr = an.dpr, ink = o.ink;
+  const mk = (w, h) => { const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+  const bx = Math.floor(l), by = Math.floor(t), Wb = Math.max(2, Math.ceil(r) - bx), Hb = Math.max(2, Math.ceil(b) - by), Ht = Hb + 2 * MOON_PAD;
+  // 1. the lighting map of the old still field, as expected density (P) and brightness (A), one value per css pixel
+  const P = new Float32Array(Wb * Hb), A = new Float32Array(Wb * Hb);
+  let pmax = 1e-6, amax = 1e-6;
+  for (let yy = 0; yy < Hb; yy++) {
+    if ((yy & 7) === 7) yield;
+    const y = by + yy + 0.5, dy = y - cy;
+    for (let xx = 0; xx < Wb; xx++) {
+      const x = bx + xx + 0.5, dx = x - cx, r2 = (dx * dx + dy * dy) / R2;
+      if (r2 >= 1) continue;
+      const u = (dx * s[0] + dy * s[1]) / R, wv = (dx * n[0] + dy * n[1]) / R, tx = Math.sqrt(Math.max(0, 1 - wv * wv)), tu = K * tx, q = qf(x, y), rim = Math.sqrt(r2);
+      let p, a;
+      if (u > tu) {
+        let depth = Math.min(1, (u - tu) / (tx * (1 - K) + 1e-6));
+        depth = depth * (1 - ev) + (0.62 + 0.3 * Math.sqrt(Math.max(0, 1 - r2))) * ev;
+        if (soft) {
+          const zz = Math.sqrt(Math.max(0, 1 - r2)), lam = Math.max(0, Math.sqrt(Math.max(0, 1 - K * K)) * u - K * zz), lp = Math.pow(lam, 0.55);
+          const mott = 0.84 + 0.16 * Math.sin(dx / R * 7 + 1.3 * Math.sin(dy / R * 5)) * Math.sin(dy / R * 6 + 0.9 * Math.sin(dx / R * 4));
+          p = (0.035 + 0.24 * lp) * mott * sq(x, y); a = (0.3 + 0.62 * lp) * (0.5 + 0.5 * q);
+        } else {
+          const edge = Math.max(1 - smooth(0, 0.2, depth), 0.7 * smooth(0.84, 1, rim)), sup = (1 - edge) * (1 - 0.6 * ev), lim = smooth(0.8, 1, rim) * (1 - ev);
+          p = (0.08 + 0.12 * Math.pow(depth, 0.7)) * (1 - 0.62 * sup) * (1 - 0.3 * lim) * q;
+          a = (0.35 + 0.6 * depth) * (1 - 0.5 * sup) * (1 - 0.32 * lim) * (0.45 + 0.55 * q);
+        }
+      } else {
+        const depthN = (tu - u) / (tx + tu + 1e-6), fade = 1 - 0.75 * smooth(0.06, 0.75, depthN) * (1 - smooth(0.86, 1, rim)), qn = sqN(x, y) * (soft ? 1 : fade);
+        p = (soft ? 0.026 : 0.03) * newish * (1 + 1.3 * smooth(0.88, 1, rim)) * qn;
+        a = (soft ? 0.65 : 1) * (0.22 + 0.08 * (newish - 1)) * (0.5 + 0.5 * qn);
+      }
+      const k = yy * Wb + xx; P[k] = p; A[k] = a; if (p > pmax) pmax = p; if (a > amax) amax = a;
+    }
+  }
+  // 2. one lighting mask per density tier (alpha only): a dot of tier k shows where the local density passes its threshold
+  const masks = [];
+  for (let k = 0; k < MOON_TIERS.length - 1; k++) {
+    const e0 = MOON_TIERS[k], e1 = MOON_TIERS[k + 1], c = mk(Wb, Hb), cg = c.getContext("2d"), im = cg.createImageData(Wb, Hb), dd = im.data;
+    for (let i = 0; i < Wb * Hb; i++) {
+      if ((i & 65535) === 65535) yield;
+      const f = Math.max(0, Math.min(1, (P[i] / pmax - e0) / (e1 - e0))) * Math.min(1, A[i] / amax);
+      dd[i * 4] = dd[i * 4 + 1] = dd[i * 4 + 2] = 255; dd[i * 4 + 3] = Math.round(255 * f);
+    }
+    cg.putImageData(im, 0, 0); masks.push(c);
+  }
+  // 3. the surface: wrap-around value noise makes maria and highlands; stipple is scattered over a tile that wraps sideways
+  const mkNoise = (cell, seed) => {
+    const gx = Math.max(2, Math.round(Wb / cell)), cw = Wb / gx, gy = Math.ceil(Ht / cw) + 2, rr = todayRng(seed), gr = new Float32Array(gx * gy);
+    for (let i = 0; i < gr.length; i++) gr[i] = rr();
+    return (x, y) => {
+      const fx = x / cw, fy = (y + MOON_PAD) / cw, ix = Math.floor(fx), iy = Math.floor(fy), ux = smooth(0, 1, fx - ix), uy = smooth(0, 1, fy - iy);
+      const a0 = gr[iy * gx + (ix % gx)], a1 = gr[iy * gx + ((ix + 1) % gx)], b0 = gr[(iy + 1) * gx + (ix % gx)], b1 = gr[(iy + 1) * gx + ((ix + 1) % gx)];
+      return (a0 * (1 - ux) + a1 * ux) * (1 - uy) + (b0 * (1 - ux) + b1 * ux) * uy;
+    };
+  };
+  const n1 = mkNoise(R * 1.1, (o.seed || 3) + 31), n2 = mkNoise(R * 0.55, (o.seed || 3) + 57), n3 = mkNoise(R * 0.27, (o.seed || 3) + 83);
+  // Maria are broad, fairly crisp patches (about a third of the disc) with a few ringed craters; highlands stay full and mottled.
+  const craters = [], cr = todayRng((o.seed || 3) + 149);
+  for (let i = 0; i < 16; i++) craters.push({ x: cr() * Wb, y: cr() * Hb, r: R * (0.035 + 0.075 * Math.pow(cr(), 1.6)) });
+  const crat = (x, y) => {
+    let m = 1;
+    for (const c of craters) {
+      let dx = Math.abs(x - c.x); if (dx > Wb / 2) dx = Wb - dx;
+      const d = Math.hypot(dx, y - c.y) / c.r;
+      if (d < 1.35) m *= d < 0.8 ? 0.55 : d < 1.0 ? 1.0 : 1.25; // dark floor, bright rim ring
+    }
+    return m;
+  };
+  const sea = (x, y) => {
+    const v = 0.58 * n1(x, y) + 0.3 * n2(x, y) + 0.12 * n3(x, y), m = 1 - smooth(0.455, 0.505, v); // 0 highland, 1 sea
+    return Math.max(0.2, Math.min(1.3, (1 - 0.74 * m) * (0.95 + 0.3 * n3(x + 40, y)) * crat(x, y))); // about 1 highland, about 0.26 sea
+  };
+  const tiles = [], rnd = todayRng((o.seed || 3) + 101), dens = 0.75 * pmax * 1.7, NB = 6;
+  for (let k = 0; k < MOON_TIERS.length - 1; k++) {
+    const c = mk(Wb * dpr, Ht * dpr), cg = c.getContext("2d"); cg.setTransform(dpr, 0, 0, dpr, 0, MOON_PAD * 0 + 0);
+    const nk = Math.round(dens * Wb * Ht * (MOON_TIERS[k + 1] - MOON_TIERS[k]));
+    for (let j0 = 0; j0 < nk; j0 += 2500) {
+      yield;
+      const paths = Array.from({ length: NB }, () => new Path2D()), used = new Array(NB).fill(0);
+      for (let j = j0; j < Math.min(nk, j0 + 2500); j++) {
+        const x = rnd() * Wb, y = rnd() * Ht - MOON_PAD, sv = sea(x, y);
+        if (rnd() > Math.min(1, sv * 1.1)) continue;
+        const al = Math.min(1, (0.7 + 0.3 * rnd()) * (0.28 + 0.72 * Math.min(1, sv))), rad = 0.5 + 0.4 * rnd() + 0.15 * Math.min(1, sv), bi = Math.min(NB - 1, Math.floor(al * NB));
+        const pa = paths[bi]; used[bi]++;
+        pa.moveTo(x + rad, y + MOON_PAD); pa.arc(x, y + MOON_PAD, rad, 0, TAU);
+        if (x < 1.5) { pa.moveTo(x + Wb + rad, y + MOON_PAD); pa.arc(x + Wb, y + MOON_PAD, rad, 0, TAU); }
+        else if (x > Wb - 1.5) { pa.moveTo(x - Wb + rad, y + MOON_PAD); pa.arc(x - Wb, y + MOON_PAD, rad, 0, TAU); }
+      }
+      for (let bi = 0; bi < NB; bi++) if (used[bi]) { cg.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${((bi + 0.5) / NB).toFixed(3)})`; cg.fill(paths[bi]); }
+    }
+    tiles.push(c);
+  }
+  // 4. the terminator's two breathing sets of dots (drawn in the box's own pixels)
+  const edges = [];
+  for (let e = 0; e < 2; e++) {
+    const c = mk(Wb * dpr, Hb * dpr), cg = c.getContext("2d"); cg.setTransform(dpr, 0, 0, dpr, -bx * dpr, -by * dpr);
+    const rn = todayRng((o.seed || 3) + 211 + e * 17), N = Math.round(Wb * Hb * 0.75), NB3 = 4;
+    for (let j0 = 0; j0 < N; j0 += 6000) {
+      yield;
+      const paths = Array.from({ length: NB3 }, () => new Path2D()), used = new Array(NB3).fill(0);
+      for (let j = j0; j < Math.min(N, j0 + 6000); j++) {
+        const x = bx + rn() * Wb, y = by + rn() * Hb, dx = x - cx, dy = y - cy, r2 = (dx * dx + dy * dy) / R2;
+        if (r2 >= 1) continue;
+        const u = (dx * s[0] + dy * s[1]) / R, wv = (dx * n[0] + dy * n[1]) / R, tx = Math.sqrt(Math.max(0, 1 - wv * wv)), tu = K * tx;
+        let pr, al;
+        if (u > tu) { const dep = (u - tu) / (tx * (1 - K) + 1e-6); if (dep >= 0.2) continue; pr = 0.07 * Math.pow(1 - dep / 0.2, 1.5); al = 0.5 + 0.4 * rn(); }
+        else { const dn = (tu - u) / (tx + tu + 1e-6); if (dn >= 0.07) continue; pr = 0.03 * (1 - dn / 0.07); al = 0.2 + 0.2 * rn(); }
+        if (rn() > pr * (soft ? sq(x, y) : qf(x, y)) * (1 - 0.8 * ev)) continue;
+        const rad = 0.45 + 0.45 * rn(), bi = Math.min(NB3 - 1, Math.floor(al * NB3)), pa = paths[bi]; used[bi]++;
+        pa.moveTo(x + rad, y); pa.arc(x, y, rad, 0, TAU);
+      }
+      for (let bi = 0; bi < NB3; bi++) if (used[bi]) { cg.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${((bi + 0.5) / NB3).toFixed(3)})`; cg.fill(paths[bi]); }
+    }
+    edges.push(c);
+  }
+  Object.assign(an, { bx, by, Wb, Hb, masks, tiles, edges });
+}
+// Player: composites the layers onto the moon's canvas (about 30 times a second), only inside the disc's box. It stops itself when the canvas is
+// gone or replaced, skips frames while the page is hidden (another tab, a hidden window), and is never started under reduced motion.
+function startMoonAnim(view, canvas, base, an, ink) {
+  const dpr = an.dpr, ctx = canvas.getContext("2d"), Wd = Math.round(an.Wb * dpr), Hd = Math.round(an.Hb * dpr), bxd = Math.round(an.bx * dpr), byd = Math.round(an.by * dpr), padd = Math.round(MOON_PAD * dpr);
+  const mk = () => { const c = document.createElement("canvas"); c.width = Wd; c.height = Hd; return c; };
+  const sc = mk(), sg = sc.getContext("2d"), tc = mk(), tg = tc.getContext("2d");
+  const t0 = performance.now(), FRAME = 33;
+  let raf = 0, last = 0, lastVis = -1e9, visible = true, dead = false, frames = 0, cost = 0, lastOff = -1, lastOy = 1e9;
+  const api = { stop() { dead = true; cancelAnimationFrame(raf); if (view.moonAnim === api) view.moonAnim = null; }, get frames() { return frames; }, get ms() { return frames ? cost / frames : 0; } };
+  const rgb = ink[0] + "," + ink[1] + "," + ink[2];
+  const draw = (now) => {
+    const T = (now - t0) / 1000, fade = Math.min(1, T / 0.9);
+    const off = Math.round(((T / MOON_DRIFT_S) % 1) * Wd), oy = Math.round(Math.sin(T / 41) * 1.6 * dpr);
+    // The surface moves about one device pixel every half second, so it is recomposed only when its pixel offset changes.
+    if (off !== lastOff || oy !== lastOy) {
+      lastOff = off; lastOy = oy;
+      sg.globalCompositeOperation = "source-over"; sg.globalAlpha = 1; sg.clearRect(0, 0, Wd, Hd);
+      for (let k = 0; k < an.tiles.length; k++) {
+        tg.globalCompositeOperation = "source-over"; tg.clearRect(0, 0, Wd, Hd);
+        tg.drawImage(an.tiles[k], -off, -padd + oy); tg.drawImage(an.tiles[k], Wd - off, -padd + oy);
+        tg.globalCompositeOperation = "destination-in"; tg.drawImage(an.masks[k], 0, 0, Wd, Hd);
+        sg.drawImage(tc, 0, 0);
+      }
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = "source-over";
+    if (fade < 1 || frames === 0) { ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.globalAlpha = fade; ctx.drawImage(base, 0, 0); }
+    else { ctx.globalAlpha = 1; ctx.clearRect(bxd, byd, Wd, Hd); ctx.drawImage(base, bxd, byd, Wd, Hd, bxd, byd, Wd, Hd); }
+    const ph = (T * TAU) / 12;
+    ctx.globalAlpha = fade; ctx.drawImage(sc, bxd, byd);
+    ctx.globalAlpha = fade * 0.78 * (0.5 + 0.5 * Math.sin(ph)); ctx.drawImage(an.edges[0], bxd, byd);
+    ctx.globalAlpha = fade * 0.78 * (0.5 + 0.5 * Math.sin(ph + Math.PI)); ctx.drawImage(an.edges[1], bxd, byd);
+    for (const st of an.stars) {
+      const f = 0.72 + 0.38 * Math.sin(st.sp * T + st.ph), x = st.x * dpr, y = st.y * dpr, rd = st.r * dpr, inBox = x >= bxd && x < bxd + Wd && y >= byd && y < byd + Hd;
+      if (!inBox && fade >= 1) { const m = Math.ceil(rd + 3 * dpr); ctx.globalAlpha = 1; ctx.clearRect(Math.floor(x - m), Math.floor(y - m), 2 * m, 2 * m); ctx.drawImage(base, Math.floor(x - m), Math.floor(y - m), 2 * m, 2 * m, Math.floor(x - m), Math.floor(y - m), 2 * m, 2 * m); }
+      ctx.globalAlpha = fade; ctx.fillStyle = `rgba(${rgb},${Math.max(0, Math.min(1, st.a * f)).toFixed(3)})`; ctx.beginPath(); ctx.arc(x, y, rd * (0.9 + 0.2 * f), 0, TAU); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  };
+  const loop = (now) => {
+    if (dead) return;
+    raf = requestAnimationFrame(loop);
+    if (!canvas.isConnected || view.moonAnim !== api) { api.stop(); return; }
+    if (now - last < FRAME) return;
+    last = now;
+    if (document.hidden || !document.hasFocus()) return; // an unfocused window does not need 30 fps
+    if (now - lastVis > 400) { lastVis = now; visible = canvas.offsetParent !== null && canvas.getClientRects().length > 0; } // an inactive tab or a hidden pane: skip the work
+    if (!visible) return;
+    const c0 = performance.now(); draw(now); cost += performance.now() - c0; frames++;
+  };
+  view.moonAnim = api;
+  raf = requestAnimationFrame(loop);
+  return api;
+}
+// Draws today's moon into `canvas`: the still stipple under reduced motion, the living moon otherwise.
+function paintMoon(view, canvas, ctx, o, slice) {
+  if (view.moonAnim) view.moonAnim.stop();
+  if (view.artJob) { view.artJob.cancel(); view.artJob = null; }
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let gen, done = () => { view.artJob = null; };
+  if (!reduced) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1), base = document.createElement("canvas");
+    base.width = canvas.width; base.height = canvas.height;
+    const bg = base.getContext("2d"); bg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    o.anim = { dpr, stars: [] };
+    gen = phaseMoonGen(bg, o);
+    done = () => { view.artJob = null; startMoonAnim(view, canvas, base, o.anim, o.ink); };
+  } else gen = phaseMoonGen(ctx, o);
+  if (slice === true) view.artJob = sliceRun(gen, done);
+  else { for (const _ of gen); done(); }
 }
 
 // The tick box of a task row, shared by the wide and the narrow Today: a checkbox that writes [x] (and the done date) into the note;
@@ -4665,6 +4936,11 @@ function renderToday(view, host, d, sliced) {
     }
   }
 
+  // The calendar: this week as an agenda, or the month as dots; step by week or month. Re-painting it leaves the rest of the page alone.
+  const csec = col.createEl("section", { cls: "ecl-t-sec ecl-t-cal" }), calEl = csec.createDiv("ecl-t-calbody");
+  const cal = makeTodayCal(view, calEl, d, { compact: true, scroller: col, refit: () => cal.paint() });
+  cal.paint();
+
   if (d.time) makeTimeSection(view, col, d.time, isoDay(d.now));
 
   if (plugin.settings.showTasks) {
@@ -4692,7 +4968,6 @@ function renderToday(view, host, d, sliced) {
         const at = more.nextSibling;
         more.remove();
         for (const t of rest) { row(t); if (at) rows.insertBefore(rows.lastChild, at); }
-        if (view.todayRO) view.todayRO.takeRecords();
       };
     }
     // The list can be shorter than the vault's open tasks: say so rather than imply it is everything.
@@ -4744,6 +5019,7 @@ function renderToday(view, host, d, sliced) {
     if (!canvas.isConnected) { if (view.todayRO) { view.todayRO.disconnect(); view.todayRO = null; } return; }
     const W = host.clientWidth, H = host.clientHeight;
     if (!W || !H) return;
+    if (W >= WIDE_MIN) { renderToday(view, host, d, false); return; } // the pane was widened: the wide page takes over
     const key = W + "x" + H;
     if (key === lastKey) return;
     lastKey = key;
@@ -4889,10 +5165,7 @@ function renderToday(view, host, d, sliced) {
     if (phone) { quiet.x0 = 0; quiet.x1 = W; quiet.y1 = H; }
     // Phone: the disc's outline fades out before the text column so it never runs through the lists.
     const limbFade = phone ? [col.offsetTop - 30, col.offsetTop + 30] : null;
-    const gen = phaseMoonGen(ctx, { W, H, cx: g.cx, cy: g.cy, R: g.R, s: g.s, frac: d.frac, ink, stars: Math.round(W * H / 2400), starSeed: 11, seed: 3, soft: phone ? 1 : 0, quiet, limbFade, gaps });
-    if (view.artJob) { view.artJob.cancel(); view.artJob = null; }
-    if (slice === true) view.artJob = sliceRun(gen, () => { view.artJob = null; });
-    else for (const _ of gen);
+    paintMoon(view, canvas, ctx, { W, H, cx: g.cx, cy: g.cy, R: g.R, s: g.s, frac: d.frac, ink, stars: Math.round(W * H / 2400), starSeed: 11, seed: 3, soft: phone ? 1 : 0, quiet, limbFade, gaps }, slice);
     host._moon ={ cx: g.cx, cy: g.cy, R: g.R, s: g.s, K, frac: d.frac, W, H }; // read by the page flight
     host._moonCanvas = canvas; host._marks = marksEl;
   };
@@ -4988,7 +5261,7 @@ function makeTimeSection(view, parent, t, todayIso) {
     if (!known && r.kind !== "task") why = "Add effort: 10h to the note to check it fits." + note;
     if (why) el.createDiv({ cls: "ecl-ti-why", text: why.trim() });
     const label = `${r.title}, due ${dayLong(r.iso)}${r.dueMin != null ? " " + at(r.dueMin) : ""}. ${blind ? "Effort not set." : `${hrs(r.avail)} free${r.claimed > 0 ? `, after ${hrs(r.claimed)} for earlier deadlines` : ""}.`}${known ? ` Needs ${hrs(r.need)}${short ? `, short by ${hrs(r.short)}` : ""}.` : ""}`;
-    act(el, () => view.openNote(r.path, r.line), "link", label);
+    act(el, () => (r.folder ? view.openLanding(r.path) : view.openNote(r.path, r.line)), "link", label);
   };
   // The first eight sit in the list; the rest wait behind "+N more", which opens them in place.
   const SHOW = 8;
@@ -5048,7 +5321,7 @@ function makeWeekGrid(view, weekEl, wk, o) {
   const plugin = view.plugin, toneOf = o.tones || new Map();
   for (const e of wk.events) if (!toneOf.has(e.label)) toneOf.set(e.label, SHIFT_TONES[toneOf.size % SHIFT_TONES.length]);
   const hm = (m) => `${pad2(Math.floor(m / 60) % 24)}:${pad2(m % 60)}`;
-  const nextDay = (iso) => isoDay(new Date(dayDate(iso).getTime() + 864e5));
+  const nextDay = (iso) => shiftIso(iso, 1);
   // Timed entries as day segments (an overnight one carries on into the next day), then split into side-by-side lanes where they overlap.
   const segs = [];
   for (const e of wk.events) {
@@ -5067,20 +5340,11 @@ function makeWeekGrid(view, weekEl, wk, o) {
     h1 = Math.min(24, Math.ceil(Math.max(...inWeek.map((q) => q.f)) / 60) + 1);
     while (h1 - h0 < 6) { if (h0 > 0) h0--; if (h1 - h0 < 6 && h1 < 24) h1++; }
   }
-  const shiftCount = wk.events.length, hours = Math.round(wk.minutes / 6) / 10;
   const dayLabel = (a, b) => `${fmtDay(a, { day: "numeric" })} - ${fmtDay(b, { day: "numeric", month: "short" })}`.toUpperCase();
   const paint = (hpx) => {
     weekEl.empty();
     const top = weekEl.createDiv("ecl-w-top");
-    const title = top.createDiv({ cls: "ecl-caps ecl-w-title" });
-    if (o.nav) {
-      const nv = title.createSpan("ecl-w-nav");
-      nv.createEl("a", { text: "‹", attr: { title: "Previous week", "aria-label": "Previous week" } }).onclick = o.nav.prev;
-      nv.createEl("a", { text: "›", attr: { title: "Next week", "aria-label": "Next week" } }).onclick = o.nav.next;
-    }
-    title.appendText(`${o.weekLabel || "This week"} · ${dayLabel(wk.days[0].iso, wk.days[6].iso)}`);
-    if (shiftCount) title.createSpan({ cls: "ecl-w-gold", text: ` · ${shiftCount} ${shiftCount === 1 ? "shift" : "shifts"}${hours ? " · " + (hours % 1 ? hours : Math.round(hours)) + " h" : ""}` });
-    if (o.nav && !o.nav.current) title.createEl("a", { cls: "ecl-w-back", text: "This week" }).onclick = o.nav.now;
+    calBar(top, { text: `${o.weekLabel || "This week"} · ${dayLabel(wk.days[0].iso, wk.days[6].iso)}`, gold: weekGold(wk), nav: o.nav, toggle: o.toggle });
     const leg = top.createDiv({ cls: "ecl-caps ecl-w-legend" });
     if (o.daily) leg.createSpan({ cls: "ecl-w-key is-note", text: "Daily note" });
     if (wk.due.length) leg.createSpan({ cls: "ecl-w-key is-due", text: "Due" });
@@ -5146,6 +5410,211 @@ function makeWeekGrid(view, weekEl, wk, o) {
     return { nowLine, hpx, h0 };
   };
   return { hrs: Math.max(1, h1 - h0), empty: !inWeek.length, paint };
+}
+
+// ---- The calendar's controls and its other views: month grid and (narrow) week agenda ----------------
+const weekWord = (o) => (o === 0 ? "This week" : o === 1 ? "Next week" : o === -1 ? "Last week" : o > 0 ? `In ${o} weeks` : `${-o} weeks ago`);
+const monthWord = (o) => (o === 0 ? "This month" : o === 1 ? "Next month" : o === -1 ? "Last month" : o > 0 ? `In ${o} months` : `${-o} months ago`);
+const hoursText = (min) => { const h = Math.round(min / 6) / 10; return (h % 1 ? h : Math.round(h)) + " h"; };
+// "· 4 shifts · 22 h": the gold tail of a calendar title.
+const weekGold = (wk) => (wk.events.length ? ` · ${wk.events.length} ${wk.events.length === 1 ? "shift" : "shifts"}${wk.minutes ? " · " + hoursText(wk.minutes) : ""}` : "");
+// Re-focus the same control after a calendar repaints (its buttons are rebuilt), so Tab and Enter keep working step after step.
+function keepFocus(el, fn) {
+  const a = document.activeElement, key = a && el.contains(a) ? (a.getAttribute("aria-label") || a.textContent) : null;
+  fn();
+  if (key) for (const b of el.querySelectorAll("button")) if ((b.getAttribute("aria-label") || b.textContent) === key) { b.focus(); break; }
+}
+// calBar: a calendar's title line: previous / next buttons (real hit targets), the title, a "back to now" link and an optional Week | Month switch.
+// o: text, gold (tail in the accent), nav { prev, next, now, current, unit }, toggle { mode, set(mode) }.
+function calBar(top, o) {
+  const title = top.createDiv({ cls: "ecl-caps ecl-w-title" }), unit = (o.nav && o.nav.unit) || "week";
+  if (o.nav) {
+    const nv = title.createSpan({ cls: "ecl-w-nav", attr: { role: "group", "aria-label": "Change " + unit } });
+    for (const [txt, label, fn] of [["‹", "Previous " + unit, o.nav.prev], ["›", "Next " + unit, o.nav.next]]) nv.createEl("button", { cls: "ecl-w-arrow", text: txt, attr: { type: "button", title: label, "aria-label": label } }).onclick = fn;
+  }
+  title.appendText(o.text);
+  if (o.gold) title.createSpan({ cls: "ecl-w-gold", text: o.gold });
+  if (o.nav && !o.nav.current) title.createEl("button", { cls: "ecl-w-back", text: "This " + unit, attr: { type: "button" } }).onclick = o.nav.now;
+  if (o.toggle) {
+    const sg = title.createSpan({ cls: "ecl-w-seg", attr: { role: "group", "aria-label": "Calendar view" } });
+    for (const [m, label] of [["week", "Week"], ["month", "Month"]]) sg.createEl("button", { cls: "ecl-w-segb" + (o.toggle.mode === m ? " is-on" : ""), text: label, attr: { type: "button", "aria-pressed": String(o.toggle.mode === m) } }).onclick = () => { if (o.toggle.mode !== m) o.toggle.set(m); };
+  }
+  return title;
+}
+
+// monthModel: a 6 x 7 month (Monday first) around `first`, each day with its shifts and what falls due, whether it has a daily note, and the month's own shift count and minutes.
+function monthModel(plugin, sched, open, first, now) {
+  const todayIso = isoDay(now), m = first.getMonth();
+  const start = new Date(first.getFullYear(), m, 1 - ((first.getDay() + 6) % 7));
+  const days = [...Array(42)].map((_, i) => {
+    const dt = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), iso = isoDay(dt);
+    return { iso, dn: dt.getDate(), dow: fmtDay(dt, { weekday: "short" }), mon: fmtDay(dt, { month: "short" }), inMonth: dt.getMonth() === m, diff: dayDiff(iso, todayIso), note: !!plugin.dailyFile(dt), shifts: [], due: [] };
+  });
+  const by = new Map(days.map((x) => [x.iso, x]));
+  let count = 0, minutes = 0;
+  for (const e of sched) {
+    if (e.start == null || e.end == null) continue;
+    const x = by.get(e.date);
+    if (!x) continue;
+    x.shifts.push({ start: e.start, end: e.end, label: e.label, path: e.path });
+    if (x.inMonth) { count++; minutes += (e.end > e.start ? e.end : e.end + 1440) - e.start; }
+  }
+  for (const t of open) { const x = t.due ? by.get(t.due) : null; if (x && x.due.length < 40) x.due.push({ title: t.title, path: t.path, overdue: !!t.overdue }); }
+  for (const x of days) x.shifts.sort((a, b) => a.start - b.start);
+  return { days, label: fmtDay(first, { month: "long", year: "numeric" }), count, minutes };
+}
+
+// makeMonthGrid: the month as a grid of day cells: serif day number, a daily-note dot, shift and due marks, "+N" for the rest.
+// o: tones, nav, toggle, compact (phone: marks become dots), pick(day) (a click on a day). Returns { paint(rowPx) }.
+function makeMonthGrid(view, el, mm, o) {
+  const toneOf = o.tones || new Map();
+  for (const x of mm.days) for (const s of x.shifts) if (!toneOf.has(s.label)) toneOf.set(s.label, SHIFT_TONES[toneOf.size % SHIFT_TONES.length]);
+  const hs = (v) => { const h = Math.floor(v / 60) % 24, mi = v % 60; return mi ? `${h}:${pad2(mi)}` : String(h); };
+  const paint = (rowPx) => {
+    el.empty();
+    el.toggleClass("is-compact", !!o.compact);
+    const top = el.createDiv("ecl-w-top");
+    calBar(top, { text: `${monthWord(o.off)} · ${mm.label.toUpperCase()}`, gold: weekGold({ events: { length: mm.count }, minutes: mm.minutes }), nav: o.nav, toggle: o.toggle });
+    const leg = top.createDiv({ cls: "ecl-caps ecl-w-legend" });
+    leg.createSpan({ cls: "ecl-w-key is-note", text: "Daily note" });
+    if (mm.days.some((x) => x.due.length)) leg.createSpan({ cls: "ecl-w-key is-due", text: "Due" });
+    const used = new Set(mm.days.flatMap((x) => x.shifts.map((s) => s.label)));
+    for (const label of used) { const k = leg.createSpan({ cls: "ecl-w-key is-tone", text: label }); k.style.setProperty("--tone", toneOf.get(label)); }
+    const g = el.createDiv("ecl-m");
+    g.style.setProperty("--ecl-mrow", rowPx + "px");
+    for (const x of mm.days.slice(0, 7)) g.createDiv({ cls: "ecl-caps ecl-m-dow", text: o.compact ? x.dow.slice(0, 1) : x.dow });
+    const cap = 3; // a cell shows up to three marks; with more, two and "+N" (rows grow to fit their marks)
+    for (const x of mm.days) {
+      const n = x.shifts.length + x.due.length;
+      const label = `${fmtDay(x.iso, { weekday: "long", day: "numeric", month: "long" })}${x.shifts.length ? ", " + x.shifts.length + (x.shifts.length === 1 ? " shift" : " shifts") : ""}${x.due.length ? ", " + x.due.length + " due" : ""}${x.note ? ", daily note" : ""}`;
+      const c = g.createDiv({ cls: "ecl-m-d" + (x.inMonth ? "" : " is-out") + (x.diff < 0 ? " is-past" : x.diff === 0 ? " is-today" : "") + (x.note ? " has-note" : ""), attr: { role: "button", tabindex: x.inMonth ? "0" : "-1", "aria-label": label } });
+      const hd = c.createDiv("ecl-m-hd");
+      hd.createSpan({ cls: "ecl-m-dn", text: String(x.dn) });
+      if (x.dn === 1 && !o.compact) hd.createSpan({ cls: "ecl-caps ecl-m-mo", text: x.mon });
+      hd.createSpan({ cls: "ecl-w-nd" + (x.note ? " is-on" : ""), attr: { title: x.note ? "Daily note" : "No daily note" } });
+      if (n) {
+        const items = [...x.shifts.map((s) => ({ s })), ...x.due.map((t) => ({ t }))];
+        if (o.compact) {
+          const dots = c.createDiv("ecl-m-dots");
+          for (const it of items.slice(0, cap)) { const d = dots.createSpan({ cls: "ecl-m-dot" + (it.t ? " is-due" : "") }); if (it.s) d.style.setProperty("--tone", toneOf.get(it.s.label)); }
+          if (items.length > cap) dots.createSpan({ cls: "ecl-m-more", text: "+" + (items.length - cap) });
+        } else {
+          const room = items.length > cap ? cap - 1 : cap;
+          for (const it of items.slice(0, room)) {
+            if (it.s) { const s = c.createDiv({ cls: "ecl-m-s", text: `${hs(it.s.start)}-${hs(it.s.end)} ${it.s.label}`, attr: { title: `${it.s.label}  ${hs(it.s.start)}-${hs(it.s.end)}` } }); s.style.setProperty("--tone", toneOf.get(it.s.label)); }
+            else c.createDiv({ cls: "ecl-m-due" + (it.t.overdue ? " is-overdue" : ""), text: it.t.title, attr: { title: it.t.title } });
+          }
+          if (items.length > room) c.createDiv({ cls: "ecl-m-more", text: "+" + (items.length - room) });
+        }
+      }
+      const go = () => o.pick(x);
+      c.onclick = go;
+      c.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); go(); } });
+    }
+  };
+  return { paint };
+}
+
+// makeWeekAgenda: the narrow (phone) week: one row per day, its shifts and due items listed. Same model and controls as the grid.
+function makeWeekAgenda(view, el, wk, o) {
+  const plugin = view.plugin, toneOf = o.tones || new Map();
+  for (const e of wk.events) if (!toneOf.has(e.label)) toneOf.set(e.label, SHIFT_TONES[toneOf.size % SHIFT_TONES.length]);
+  const hm = (m) => `${pad2(Math.floor(m / 60) % 24)}:${pad2(m % 60)}`;
+  const paint = () => {
+    el.empty();
+    const top = el.createDiv("ecl-w-top");
+    calBar(top, { text: `${o.weekLabel || "This week"} · ${fmtDay(wk.days[0].iso, { day: "numeric" })} - ${fmtDay(wk.days[6].iso, { day: "numeric", month: "short" })}`.toUpperCase(), gold: weekGold(wk), nav: o.nav, toggle: o.toggle });
+    const list = el.createDiv("ecl-ag");
+    for (const day of wk.days) {
+      const row = list.createDiv({ cls: "ecl-ag-d" + (day.diff < 0 ? " is-past" : day.diff === 0 ? " is-today" : "") });
+      const hd = row.createDiv({ cls: "ecl-ag-hd" + (day.note ? " is-link" : "") });
+      hd.createDiv({ cls: "ecl-caps", text: day.dow });
+      const r = hd.createDiv("ecl-w-hr");
+      r.createSpan({ cls: "ecl-w-dn", text: String(day.dn) });
+      r.createSpan({ cls: "ecl-w-nd" + (day.note ? " is-on" : ""), attr: { title: day.note ? "Daily note" : "No daily note" } });
+      if (day.note) {
+        hd.setAttr("role", "button"); hd.setAttr("tabindex", "0"); hd.setAttr("aria-label", "Open the daily note for " + fmtDay(day.iso, { weekday: "long", day: "numeric", month: "long" }));
+        const go = () => { const f = plugin.dailyFile(dayDate(day.iso)); if (f) view.openNote(f.path); };
+        hd.onclick = go;
+        hd.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); go(); } });
+      }
+      const items = row.createDiv("ecl-ag-items");
+      const es = wk.events.filter((e) => e.date === day.iso).sort((a, b) => a.start - b.start), ds = wk.due.filter((t) => t.date === day.iso);
+      for (const e of es) {
+        const it = items.createDiv({ cls: "ecl-ag-i", attr: { role: "button", tabindex: "0" } });
+        it.style.setProperty("--tone", toneOf.get(e.label));
+        it.createSpan({ cls: "ecl-ag-what", text: e.label });
+        it.createEl("small", { text: `${hm(e.start)} - ${hm(e.end)}` });
+        it.onclick = () => view.openNote(e.path);
+        it.addEventListener("keydown", (ev) => { if (ev.key === "Enter") view.openNote(e.path); });
+      }
+      for (const t of ds) {
+        const it = items.createDiv({ cls: "ecl-ag-i is-due" + (t.overdue ? " is-overdue" : ""), attr: { role: "button", tabindex: "0" } });
+        it.createSpan({ cls: "ecl-ag-what", text: t.title });
+        it.createEl("small", { text: "due" });
+        it.onclick = () => view.openNote(t.path);
+        it.addEventListener("keydown", (ev) => { if (ev.key === "Enter") view.openNote(t.path); });
+      }
+      if (!es.length && !ds.length) items.createDiv({ cls: "ecl-ag-none", text: "Nothing" });
+    }
+  };
+  return { paint };
+}
+
+// makeTodayCal: Today's calendar, week or month, stepped by week or month without rebuilding the page (the moon and the scroll stay).
+// d: the page's data (d.cal holds every shift and open task); o: compact (the phone's agenda and dotted month), scroller (the element whose scroll is kept),
+// refit() (called after a step, so the host can fit the hours to the room). cal.paint(space, below) draws and returns { nowLine, hpx, h0 } for the week grid.
+function makeTodayCal(view, el, d, o) {
+  const plugin = view.plugin, tones = new Map(), compact = !!o.compact, now = d.now;
+  const st = { mode: plugin.settings.calView === "month" ? "month" : "week", w: 0, m: 0 };
+  const monday = (off) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7) + 7 * off);
+  const weekOf = (iso) => Math.floor(dayDiff(iso, isoDay(monday(0))) / 7);
+  let grid = null;
+  const build = () => {
+    const toggle = { mode: st.mode, set: (m) => setMode(m, true) };
+    if (st.mode === "month") {
+      const first = new Date(now.getFullYear(), now.getMonth() + st.m, 1);
+      const mm = monthModel(plugin, d.cal.sched, d.cal.open, first, now);
+      const go = (v) => step(() => { st.m = v; });
+      grid = makeMonthGrid(view, el, mm, { tones, compact, off: st.m, toggle,
+        nav: { unit: "month", prev: () => go(st.m - 1), next: () => go(st.m + 1), now: () => go(0), current: st.m === 0 },
+        pick: (x) => { const f = x.note ? plugin.dailyFile(dayDate(x.iso)) : null; if (f) view.openNote(f.path); else { st.w = weekOf(x.iso); setMode("week", false); } } });
+    } else {
+      const wk = weekModel(plugin, d.cal.sched, d.cal.open, monday(st.w), now, true), go = (v) => step(() => { st.w = v; });
+      const opts = { nowMins: d.nowMins, daily: true, weekLabel: weekWord(st.w), tones, toggle, nav: { prev: () => go(st.w - 1), next: () => go(st.w + 1), now: () => go(0), current: st.w === 0 } };
+      grid = compact ? makeWeekAgenda(view, el, wk, opts) : makeWeekGrid(view, el, wk, opts);
+    }
+  };
+  // One step (a new week or month, or the other view): rebuild, repaint, keep the scroll and the focused control.
+  const step = (change) => {
+    const sc = o.scroller, top = sc ? sc.scrollTop : 0;
+    keepFocus(el, () => { change(); build(); o.refit(); });
+    if (sc) sc.scrollTop = top;
+  };
+  const setMode = (mode, save) => {
+    step(() => {
+      if (mode === "month") { const ref = monday(st.w); ref.setDate(ref.getDate() + 3); st.m = (ref.getFullYear() - now.getFullYear()) * 12 + ref.getMonth() - now.getMonth(); }
+      else if (save) st.w = st.m === 0 ? 0 : weekOf(isoDay(new Date(now.getFullYear(), now.getMonth() + st.m, 1)));
+      st.mode = mode;
+    });
+    if (save) { plugin.settings.calView = mode; plugin.save(); }
+  };
+  build();
+  return {
+    paint(space, below) {
+      if (st.mode === "month") {
+        const MIN = compact ? 46 : 62;
+        grid.paint(MIN);
+        if (!compact && space) { const row = clamp(Math.floor((space - (el.offsetHeight - 6 * MIN + below)) / 6), MIN, 104); if (row !== MIN) grid.paint(row); }
+        return null;
+      }
+      if (compact) { grid.paint(); return null; }
+      const HMIN = 14, hrs = grid.hrs;
+      let info = grid.paint(HMIN);
+      if (info && space) { const hpx = clamp(Math.floor((space - (el.offsetHeight - hrs * HMIN + below)) / hrs), HMIN, 44); if (hpx !== HMIN) info = grid.paint(hpx); }
+      return info;
+    },
+  };
 }
 
 function renderTodayWide(view, host, d, sliced) {
@@ -5268,14 +5737,16 @@ function renderTodayWide(view, host, d, sliced) {
   }
 
   // ---- the week (the shared grid, makeWeekGrid) -----------------------------
-  const wkGrid = makeWeekGrid(view, weekEl, d.week, { nowMins: d.nowMins, daily: true }), paintWeek = wkGrid.paint;
+  let lastHh = 0, wkInfo = null;
+  const below = () => parseFloat(getComputedStyle(page).paddingBottom) || 0;
+  const cal = makeTodayCal(view, weekEl, d, { scroller: host, refit: () => { wkInfo = cal.paint(host.clientHeight - lastHh, below()); } });
   // ---- before it's due (below the week, in the same column) -------------------
   const timeEl = d.time ? page.createDiv("ecl-t-time") : null;
   if (timeEl && !makeTimeSection(view, timeEl, d.time, isoDay(d.now))) { timeEl.remove(); }
 
   // ---- layout: the hero (moon, marks, text), then the week ----------------------
   const ctx = canvas.getContext("2d");
-  let lastKey = "", wkInfo = null;
+  let lastKey = "";
   const layout = (slice, force) => {
     if (!canvas.isConnected) { if (view.todayRO) { view.todayRO.disconnect(); view.todayRO = null; } if (view.todayTimer) { window.clearInterval(view.todayTimer); view.todayTimer = null; } return; }
     const W = host.clientWidth, H = host.clientHeight;
@@ -5323,10 +5794,7 @@ function renderTodayWide(view, host, d, sliced) {
       canvas.width = Math.round(W * dpr); canvas.height = Math.round(Hh * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const quiet = { x0: col.offsetLeft - 8, y0: col.offsetTop - 4, x1: col.offsetLeft + col.offsetWidth, y1: col.offsetTop + col.offsetHeight, f: 90 };
-      const gen = phaseMoonGen(ctx, { W, H: Hh, cx: X(cx), cy, R, s: mirror ? [1, 0] : [-1, 0], frac: d.frac, ink, stars: Math.round(W * Hh / 2400), starSeed: 11, seed: 3, soft: 0, quiet, limbFade: null, gaps: null });
-      if (view.artJob) { view.artJob.cancel(); view.artJob = null; }
-      if (slice === true) view.artJob = sliceRun(gen, () => { view.artJob = null; });
-      else for (const _ of gen);
+      paintMoon(view, canvas, ctx, { W, H: Hh, cx: X(cx), cy, R, s: mirror ? [1, 0] : [-1, 0], frac: d.frac, ink, stars: Math.round(W * Hh / 2400), starSeed: 11, seed: 3, soft: 0, quiet, limbFade: null, gaps: null }, slice);
     }
     host._moon = { cx: X(cx), cy, R, s: mirror ? [1, 0] : [-1, 0], K, frac: d.frac, W, H: Hh };
     host._moonCanvas = canvas; host._marks = marksEl;
@@ -5336,13 +5804,8 @@ function renderTodayWide(view, host, d, sliced) {
     weekEl.style.setProperty("--ecl-wpad", pad + "px");
     weekEl.style.maxWidth = CW + "px";
     if (timeEl) { timeEl.style.setProperty("--ecl-wpad", pad + "px"); timeEl.style.maxWidth = CW + "px"; }
-    const hrs = wkGrid.hrs, HMIN = 14;
-    wkInfo = paintWeek(HMIN);
-    if (wkInfo) {
-      const fixed = weekEl.offsetHeight - hrs * HMIN + (parseFloat(getComputedStyle(page).paddingBottom) || 0);
-      const hpx = clamp(Math.floor((H - Hh - fixed) / hrs), HMIN, 44);
-      if (hpx !== HMIN) wkInfo = paintWeek(hpx);
-    }
+    lastHh = Hh;
+    wkInfo = cal.paint(H - Hh, below());
   };
   layout(!!sliced);
   if (prevTop) host.scrollTop = prevTop;
@@ -5403,6 +5866,9 @@ class EclipticView extends obsidian.ItemView {
       worlds: this.plugin.worldList(),
       sky: this.plugin.weatherSpec(),
     });
+    // Hovering a moon builds its dive art in the background, so the click never waits on it.
+    this.scene.onHover = (i) => { const s = this.scene.sections[i]; if (s || i === this.scene.sections.length) window.setTimeout(() => this.diveWarm(s ? s.folder : HOME), 0); };
+    window.setTimeout(() => { if (!this.section && this.scene) this.diveWarm(HOME); }, 2500);
     this.contentEl.tabIndex = -1;
     // Keyboard: every page element that takes a click (divs, anchors with no href) becomes a link you can Tab to and press Enter or Space on.
     // The pages are built in many places, so one observer finds them as they appear.
@@ -5471,6 +5937,7 @@ class EclipticView extends obsidian.ItemView {
       this.plugin.applyLive(this.scene.sections, t, time);
       this.scene.dialShown = -9;
       this.scene.setTasks(t);
+      if (this.scene.reduced) this.scene.draw();
     });
     // The dial's card leads with each section's one-line summary, read from
     // its overview note.
@@ -5487,6 +5954,7 @@ class EclipticView extends obsidian.ItemView {
   async renderSection(sliced) {
     const isToday = this.section === HOME;
     const data = isToday ? await this.plugin.todayData() : await this.plugin.landing(this.section);
+    if (!data && this.section && !isToday && !this.flightClean) { this.closeLanding(true); return; } // the folder was deleted or renamed
     if (!data || !this.section) return;
     if (isToday) renderToday(this, this.landingEl, data, sliced); else renderFolder(this, this.landingEl, data, sliced);
   }
@@ -5752,6 +6220,198 @@ class EclipticView extends obsidian.ItemView {
     this.dotRaf = requestAnimationFrame(frame);
   }
 
+  // ---- The dive: the camera flies all the way into the clicked moon ----------------------------------
+  // Same contract as pageFlight (o.moon(), o.ready(), o.done()). The scene is one CSS similarity transform about
+  // the moon (cheap, and only seen up to about 3x); the moon itself is drawn on the overlay canvas from its own
+  // art at every size (mip levels of folderMoonGen, only ever shrunk), so it never turns into a blurry bitmap.
+  diveOK(folder) {
+    const s = this.scene;
+    if (s.reduced || s.k !== 1 || s.flight) return false;
+    if (folder === HOME) return !!s.today;
+    return objectKind(s.world) === "moon" && this.moonAt(folder)().i >= 0;
+  }
+
+  // What the dive draws for one moon: a stippled moon lit like the one on Home; Today's is the same texture in the accent with its night side painted in.
+  diveArt(today, m0, W, H, dpr, phone) {
+    const scene = this.scene, cl = scene.colours();
+    const Rend = 1.02 * Math.hypot(W / 2, H / 2), idx = m0.i;
+    const ground = rgb(scene.bgP || cl.bg), accC = rgb(cl.accent), inkC = rgb(cl.ink);
+    let ink, L, seed, id, ph = null;
+    if (today) {
+      ink = accC.map((v, k) => Math.round(v + (inkC[k] - v) * 0.33));
+      const f = ((scene.today.age || 0) / 29.530588853) % 1, right = scene.today.south ? f >= 0.5 : f < 0.5;
+      ph = { k: Math.cos(f * TAU), right };
+      L = [right ? 0.5 : -0.5, -0.2, 0.8]; seed = 3; id = "today";
+    } else {
+      ink = mixc(inkC, accC, 0.3).map(Math.round);
+      const sd = scene.lightAt(m0.x, m0.y), a = ((Math.round((Math.atan2(sd.y, sd.x) / TAU) * 12) % 12) / 12) * TAU;
+      L = norm([Math.cos(a) * 0.75, Math.sin(a) * 0.75, 0.66]); seed = scene.objSeed(idx, idx + 1) + 11; id = scene.sections[idx].folder;
+    }
+    const spec = { id, top: clamp(Math.round(Rend * dpr * 0.6), 160, 640), dpr, ink, ground, L, seed, ph, nmax: phone ? 18000 : 40000, Lq: L.map((v) => v.toFixed(2)).join(",") + (ph ? "|" + ph.k.toFixed(3) : "") };
+    return { spec, Rend, ink };
+  }
+
+  // Build a moon's dive art ahead of the click (on hover, or once Home is up), so the first open never waits on it.
+  diveWarm(folder) {
+    try {
+      const el = this.contentEl, W = el.clientWidth, H = el.clientHeight;
+      if (!W || this.section || !this.diveOK(folder)) return;
+      const phone = W < 600, dpr = Math.min(window.devicePixelRatio || 1, phone ? 1 : 2);
+      this.diveTex(this.diveArt(folder === HOME, this.moonAt(folder)(), W, H, dpr, phone).spec);
+    } catch (e) { /* the art is a nicety; the dive builds it itself if this fails */ }
+  }
+
+  // The mip levels of one moon's art (backing pixels, ratio 2). The first level is drawn at once, the rest in slices; cached.
+  diveTex(spec) {
+    const cache = this.diveCache || (this.diveCache = new Map());
+    const key = [spec.id, spec.top, spec.dpr, spec.ink, spec.ground, spec.Lq, spec.seed, spec.nmax].join("|");
+    let t = cache.get(key);
+    if (t) { cache.delete(key); cache.set(key, t); return t; }
+    while (cache.size >= 4) { const k0 = cache.keys().next().value; cache.get(k0).job.cancel(); cache.delete(k0); }
+    const levels = [];
+    for (let r = 32; ; r *= 2) { const R = Math.min(r, spec.top); levels.push({ R, c: null }); if (R >= spec.top) break; }
+    // Dots stay fine as the moon grows (radius 0.5 px at 16, about 1 px at 512 backing px); the count is capped, so a big moon
+    // gets sparser and darker by itself, and a soft gradient keeps it reading as a lit sphere.
+    const build = function* (lv) {
+      const S = Math.ceil(lv.R * 2 + 4), c = document.createElement("canvas");
+      c.width = c.height = S;
+      const ctx = c.getContext("2d"), d = 0.5 * Math.pow(lv.R / 16, 0.2), cov = 0.5 * Math.min(1, Math.sqrt(64 / lv.R));
+      const N = Math.min(spec.nmax || 30000, (cov * lv.R * lv.R) / (d * d));
+      yield* folderMoonGen(ctx, { cx: S / 2, cy: S / 2, R: lv.R, L: spec.L, seed: spec.seed, ink: spec.ink, dot: d, density: N / (lv.R * lv.R * 0.25), ground: spec.ground });
+      const ic = spec.ink.join(","), R = lv.R, h = ctx.createRadialGradient(S / 2 + spec.L[0] * 0.4 * R, S / 2 + spec.L[1] * 0.4 * R, R * 0.05, S / 2, S / 2, R * 1.05);
+      h.addColorStop(0, `rgba(${ic},0.3)`); h.addColorStop(0.55, `rgba(${ic},0.12)`); h.addColorStop(1, `rgba(${ic},0.02)`);
+      ctx.save(); ctx.globalCompositeOperation = "source-atop"; ctx.fillStyle = h; ctx.fillRect(0, 0, S, S); ctx.restore();
+      const ph = spec.ph;
+      if (ph) { // Today: the night side is painted into the texture as one fill, so a frame is one image draw
+        const cx = S / 2, half = new Path2D(); half.arc(cx, cx, R, -Math.PI / 2, Math.PI / 2, ph.right);
+        ctx.save(); ctx.beginPath(); ctx.arc(cx, cx, R, 0, TAU); ctx.clip();
+        ctx.fillStyle = `rgba(${spec.ground.join(",")},0.93)`;
+        if (ph.k > 0) { ctx.fill(half); ctx.beginPath(); ctx.ellipse(cx, cx, ph.k * R + 0.01, R, 0, 0, TAU); ctx.fill(); }
+        else { ctx.clip(half); ctx.beginPath(); ctx.rect(0, 0, S, S); ctx.ellipse(cx, cx, -ph.k * R + 0.01, R, 0, 0, TAU); ctx.fill("evenodd"); }
+        ctx.restore();
+      }
+      lv.c = c;
+    };
+    for (const _ of build(levels[0]));
+    const all = function* () { for (let i = 1; i < levels.length; i++) { yield* build(levels[i]); yield; } };
+    t = { levels, job: sliceRun(all(), null, 4) };
+    cache.set(key, t);
+    return t;
+  }
+
+  // Draw the moon at (cx, cy) with css radius R: the level at or above that size, shrunk, with the next one crossfading in just before the switch.
+  diveDraw(g, t, cx, cy, R, dpr) {
+    const L = t.levels;
+    let nr = 0; while (nr < L.length && L[nr].c) nr++;
+    if (!nr) return false;
+    const Rp = R * dpr;
+    let a = 0; while (a < nr - 1 && L[a].R < Rp) a++;
+    const put = (lv, al) => { const sz = lv.c.width * R / lv.R; g.globalAlpha = al * g.__a; g.drawImage(lv.c, cx - sz / 2, cy - sz / 2, sz, sz); };
+    put(L[a], 1);
+    if (a + 1 < nr && Rp > 0.8 * L[a].R) put(L[a + 1], smoothstep((Rp / L[a].R - 0.8) / 0.2));
+    g.globalAlpha = g.__a;
+    return true;
+  }
+
+  pageDive(back, o) {
+    cancelAnimationFrame(this.dotRaf);
+    // A dive that is cut short by the opposite one hands over where it was, so the camera carries on from there.
+    const prev = this.flightClean && this.diveLast && this.diveLast.back !== back && this.diveLast.folder === o.folder ? this.diveLast : null;
+    this.diveLast = null;
+    if (this.flightClean) this.flightClean();
+    if (!back && !prev) this.contentEl.removeClass("is-landing"); // another page's back-dive was cut short: its page goes now
+    const scene = this.scene, el = this.contentEl, orb = this.orbitEl, host = this.landingEl;
+    el.addClass("is-diving");
+    const cv = this.dotEl, g = cv.getContext("2d"), W = el.clientWidth, H = el.clientHeight;
+    const phone = W < 600, dpr = Math.min(window.devicePixelRatio || 1, phone ? 1 : 2);
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    cv.style.width = W + "px"; cv.style.height = H + "px";
+    cv.addClass("is-dive"); cv.removeClass("is-gone");
+    const MS = back ? 1300 : 1600;
+    const seg = (u, a, b) => clamp((u - a) / (b - a), 0, 1);
+    const inOut = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2); // gentler than a cubic, so the middle of the dive is not over in a blink
+    const unInOut = (q) => (q < 0.5 ? Math.sqrt(q / 2) : 1 - Math.sqrt(2 * (1 - q)) / 2);
+    const out3 = (t) => 1 - Math.pow(1 - t, 3);
+    let u0 = 0, a0 = 0, fk0 = 0;
+    if (prev) { u0 = back ? 0.22 + 0.78 * unInOut(1 - prev.q) : 0.78 * unInOut(prev.q); a0 = prev.a; fk0 = prev.fk; }
+    const today = !!o.today, m0 = o.moon(), idx = m0.i, bgc = scene.colours().bg;
+    const { spec, Rend, ink } = this.diveArt(today, m0, W, H, dpr, phone);
+    const tex = this.diveTex(spec);
+    const ground = spec.ground;
+    const ic = ink.join(",");
+    let mo = null, mc = null, marks = null, parts = [], bound = false, held = 0, revealed = false, sunk = false, paused = false, t0 = null, lastDk = null, drawnDk = null;
+    const bind = () => {
+      bound = true;
+      mo = host.hasClass("is-today") || host.hasClass("is-folder") ? host._moon : null; mc = host._moonCanvas; marks = host._marks;
+      parts = this.pageParts(host, back);
+      if (!back) { this.hideParts(parts); if (mo && mc) { mc.style.opacity = "0"; marks.style.opacity = "0"; } }
+    };
+    if (back || !o.ready) bind();
+    host.style.zIndex = "6";
+    orb.style.transformOrigin = "0 0"; orb.style.willChange = "transform, opacity";
+    if (back) { scene.paused = true; paused = true; } // the scene is not seen until the camera is back to a few times its size; closeLanding woke it
+    const clean = () => {
+      orb.style.opacity = ""; orb.style.transform = ""; orb.style.transformOrigin = ""; orb.style.willChange = ""; host.style.zIndex = "";
+      el.removeClass("is-diving"); cv.removeClass("is-dive"); cv.style.opacity = "";
+      if (mc) { mc.style.opacity = ""; mc.style.transform = ""; }
+      if (marks) marks.style.opacity = "";
+      scene.fx = null;
+      if (back && scene.paused) { scene.paused = false; scene.start(); }
+    };
+    this.flightClean = clean;
+    const frame = () => {
+      const now = performance.now();
+      if (t0 === null) { t0 = now; if (back) this.sinkParts(parts); }
+      if (!bound && ((o.ready && o.ready()) || now - t0 > 3000)) bind();
+      const cap = Math.max(u0, 0.2);
+      if (!bound && u0 + (now - t0 - held) / MS > cap) held = now - t0 - (cap - u0) * MS; // the clock waits if the page is not built yet
+      const u = clamp(u0 + (now - t0 - held) / MS, 0, 1);
+      // ---- the camera: one similarity about the moon ----
+      const q = back ? 1 - inOut(seg(u, 0.22, 1)) : inOut(seg(u, 0, 0.78));
+      const m = o.moon(), r0 = Math.max(m.r, 4), R = r0 * Math.pow(Rend / r0, q), Z = R / r0, e = smoothstep(q);
+      const C = { x: m.x + (W / 2 - m.x) * e, y: m.y + (H / 2 - m.y) * e };
+      const Zo = Math.min(Z, 3.2), oa = 1 - smoothstep(seg(Z, 1, 3.2));
+      orb.style.transform = `translate(${(C.x - Zo * m.x).toFixed(2)}px, ${(C.y - Zo * m.y).toFixed(2)}px) scale(${Zo.toFixed(4)})`;
+      orb.style.opacity = oa.toFixed(3);
+      let a, fk, veil;
+      if (!back) {
+        a = Math.max(seg(u, 0, 0.12), a0 * (1 - seg(u, 0, 0.2))) * (1 - seg(u, 0.82, 1)); fk = prev ? Math.min(1 - seg(u, 0, 0.12), 1) : 1 - seg(u, 0, 0.12);
+        if (!revealed && u >= 0.74 && bound) { revealed = true; el.addClass("is-landing"); this.revealParts(parts); }
+        if (!paused && (oa <= 0.001 || (phone && Z > 1.35))) { paused = true; scene.paused = true; } // nothing of the scene is seen any more (a phone lets it go early: the rings barely move in that second)
+        if (mo && mc) {
+          const k = out3(seg(u, 0.86, 1));
+          mc.style.opacity = k.toFixed(3); mc.style.transform = `scale(${(0.94 + 0.06 * k).toFixed(4)})`; mc.style.transformOrigin = `${mo.ox != null ? mo.ox : mo.cx}px ${mo.oy != null ? mo.oy : mo.cy}px`;
+          marks.style.opacity = seg(u, 0.9, 1).toFixed(3);
+        }
+      } else {
+        a = Math.max(seg(u, 0, 0.2), a0) * (1 - seg(u, 0.88, 1)); fk = Math.max(seg(u, 0.88, 1), fk0 * (1 - seg(u, 0, 0.2)));
+        if (!sunk && u >= 0.4) { sunk = true; el.removeClass("is-landing"); }
+        if (paused && oa > 0.002) { paused = false; scene.paused = false; scene.start(); } // the scene wakes once it can be seen
+      }
+      // The surface is dark, near the page's own background, before any text rises and before the moon fills the pane.
+      veil = 0.92 * smoothstep(seg(q, 0.64, 0.97));
+      this.diveLast = { back, q, a, fk, folder: o.folder };
+      scene.fx = idx >= 0 ? { i: idx, k: fk } : null;
+      // ---- the moon, from its own art ----
+      cv.style.opacity = a.toFixed(3); // the layer fades as a whole, so the veil keeps hiding the dots while it does
+      // When the camera is at rest (the first and last stretch of a dive) the picture does not change, so it is not redrawn.
+      const dk = a > 0.003 ? `${C.x.toFixed(1)},${C.y.toFixed(1)},${R.toFixed(1)},${veil.toFixed(3)},${tex.levels.filter((l) => l.c).length}` : "";
+      if (dk !== lastDk) { lastDk = dk; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); }
+      if (a > 0.003 && dk === lastDk && dk !== drawnDk) {
+        drawnDk = dk;
+        g.__a = 1; g.globalAlpha = 1;
+        if (!this.diveDraw(g, tex, C.x, C.y, R, dpr)) { g.fillStyle = `rgb(${ground.join(",")})`; g.beginPath(); g.arc(C.x, C.y, R, 0, TAU); g.fill(); }
+        g.strokeStyle = `rgba(${ic},${today ? 0.6 : 0.3})`; g.lineWidth = 0.9;
+        g.beginPath(); g.arc(C.x, C.y, R, 0, TAU); g.stroke();
+        if (veil > 0.003) { g.fillStyle = `rgba(${bgc},${veil.toFixed(3)})`; g.beginPath(); g.arc(C.x, C.y, R, 0, TAU); g.fill(); }
+        g.globalAlpha = 1;
+      }
+      if (u < 1) this.dotRaf = requestAnimationFrame(frame);
+      else { cv.addClass("is-gone"); clean(); this.flightClean = null; this.diveLast = null; if (o.done) o.done(); }
+    };
+    this.dotRaf = requestAnimationFrame(frame);
+  }
+
   // A moon's place and size on the home scene, read live.
   moonAt(folder) {
     const s = this.scene;
@@ -5764,6 +6424,15 @@ class EclipticView extends obsidian.ItemView {
     };
   }
 
+  // A dive or flight still running when a plain navigation takes over: stop it and put its classes back.
+  stopFlight() {
+    if (!this.flightClean) return;
+    cancelAnimationFrame(this.dotRaf);
+    this.flightClean(); this.flightClean = null; this.diveLast = null;
+    this.contentEl.removeClass("is-dot"); this.contentEl.removeClass("is-diving");
+    this.dotEl.removeClass("is-dive"); this.dotEl.addClass("is-gone");
+  }
+
   // Open a page: from home a moon folds to a dot and flies to the heading.
   // From one page to another, cross-fade instead.
   async openLanding(folder, at, instant) {
@@ -5771,6 +6440,7 @@ class EclipticView extends obsidian.ItemView {
     const moved = ++this.moves;
     const dot = !instant && !scene.reduced && !this.section && scene.k === 1 && !scene.flight;
     if (dot) {
+      const dive = this.diveOK(folder);
       this.section = folder;
       el.removeClass("is-swapping");
       el.addClass("is-dot");
@@ -5781,7 +6451,8 @@ class EclipticView extends obsidian.ItemView {
       // The flight starts on the click's own frame; the page is built after its first frame,
       // with the heavy stipple drawn in slices, and the flight picks it up when it is there.
       let built = false;
-      this.pageFlight(false, { moon: origin, ready: () => built || moved !== this.moves, done: () => el.removeClass("is-dot") });
+      const opts = { folder, moon: dive ? live : origin, today: folder === HOME, ready: () => built || moved !== this.moves, done: () => el.removeClass("is-dot") };
+      if (dive) this.pageDive(false, opts); else this.pageFlight(false, opts);
       requestAnimationFrame(() => window.setTimeout(async () => {
         try { if (moved === this.moves) await this.renderSection(true); } finally { built = true; }
       }, 0));
@@ -5791,6 +6462,7 @@ class EclipticView extends obsidian.ItemView {
       return;
     }
     if (this.section && this.section !== folder && !instant) {
+      if (this.flightClean) { this.stopFlight(); el.addClass("is-landing"); }
       el.addClass("is-swapping");
       await sleep(200);
       if (moved !== this.moves) return;
@@ -5799,6 +6471,7 @@ class EclipticView extends obsidian.ItemView {
       this.landingEl.scrollTop = 0;
       el.removeClass("is-swapping");
     } else {
+      this.stopFlight();
       this.section = folder;
       await this.renderSection();
       if (moved !== this.moves) return;
@@ -5829,20 +6502,25 @@ class EclipticView extends obsidian.ItemView {
       el.removeClass("is-instant"); el.removeClass("is-swapping");
       if (scene.dialMode) scene.liftCard(0); // the phone's card was carried up on the way in
       el.addClass("is-dot");
-      scene.paused = false; scene.start();
-      this.pageFlight(true, { moon: this.moonAt(folder), done: () => el.removeClass("is-dot") });
-      window.setTimeout(() => { if (!this.section && moved === this.moves) this.landingEl.empty(); }, 1300);
+      const dive = this.diveOK(folder);
+      if (!dive) { scene.paused = false; scene.start(); } // a dive keeps it asleep until the camera is back to where it can be seen
+      const empty = () => { if (!this.section && moved === this.moves) { this.stopPage(); this.landingEl.empty(); } };
+      // Taking a big page apart costs a long frame: after the dive, at an idle moment, not in the middle of it.
+      const opts = { folder, moon: this.moonAt(folder), today: folder === HOME, done: () => { el.removeClass("is-dot"); if (dive) (window.requestIdleCallback || window.setTimeout)(empty, { timeout: 800 }); } };
+      if (dive) this.pageDive(true, opts); else this.pageFlight(true, opts);
+      if (!dive) window.setTimeout(empty, 1300);
       this.app.workspace.requestSaveLayout();
       this.retitle();
       return;
     }
+    this.stopFlight();
     el.toggleClass("is-instant", !!instant);
     el.removeClass("is-swapping");
     if (instant) { scene.k = 1; scene.focus = null; scene.flight = null; scene.paused = false; scene.start(); }
     else if (scene.reduced) { if (scene.dialMode) scene.liftCard(0); scene.k = 1; scene.focus = null; scene.flight = null; scene.paused = false; scene.start(); }
     else scene.flyTo(null, 1, 0.85);
     el.removeClass("is-landing");
-    window.setTimeout(() => { if (!this.section && moved === this.moves) this.landingEl.empty(); }, 900);
+    window.setTimeout(() => { if (!this.section && moved === this.moves) { this.stopPage(); this.landingEl.empty(); } }, 900);
     this.app.workspace.requestSaveLayout();
     this.retitle();
   }
@@ -5869,16 +6547,31 @@ class EclipticView extends obsidian.ItemView {
   openNote(path, line) {
     this.contentEl.addClass("is-leaving");
     window.setTimeout(async () => {
-      const file = this.app.vault.getAbstractFileByPath(path) || this.app.metadataCache.getFirstLinkpathDest(path, "");
-      if (file) await this.leaf.openFile(file, line != null ? { eState: { line } } : undefined); else await this.app.workspace.openLinkText(path, "", false);
+      try {
+        const file = this.app.vault.getAbstractFileByPath(path) || this.app.metadataCache.getFirstLinkpathDest(path, "");
+        if (file instanceof obsidian.TFolder) { this.contentEl.removeClass("is-leaving"); this.openLanding(file.path); return; }
+        if (file) await this.leaf.openFile(file, line != null ? { eState: { line } } : undefined);
+        else if (/\.md$/i.test(path)) new obsidian.Notice("That note is gone.");
+        else await this.app.workspace.openLinkText(path, "", false);
+      } catch (e) { /* leave the page usable below */ }
       if (this.contentEl) this.contentEl.removeClass("is-leaving");
     }, 180);
   }
 
-  async onClose() {
-    if (this.kbObs) { this.kbObs.disconnect(); this.kbObs = null; }
+  // A page that is going away stops its observers, timers and moon work.
+  stopPage() {
+    if (this.moonAnim) this.moonAnim.stop();
+    if (this.artJob) { this.artJob.cancel(); this.artJob = null; }
+    if (this.listIO) { this.listIO.disconnect(); this.listIO = null; }
+    if (this.workTimer) { window.clearInterval(this.workTimer); this.workTimer = null; }
     if (this.todayRO) { this.todayRO.disconnect(); this.todayRO = null; }
     if (this.todayTimer) { window.clearInterval(this.todayTimer); this.todayTimer = null; }
+  }
+
+  async onClose() {
+    if (this.kbObs) { this.kbObs.disconnect(); this.kbObs = null; }
+    this.stopPage();
+    if (this.diveCache) { for (const c of this.diveCache.values()) c.job.cancel(); this.diveCache = null; }
     cancelAnimationFrame(this.dotRaf);
     if (this.scene) this.scene.destroy();
     this.scene = null;
@@ -5977,7 +6670,7 @@ function plainShifts(text, fileBase, fallbackYear) {
     let date = dm ? dayOfMatch(dm, yr) : null;
     if (!date && weekStart) {
       const wd = rest.match(/^\s*(?:\*\*)?(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b/i);
-      if (wd) { const k = (WEEKDAYS3.indexOf(wd[1].toLowerCase()) + 6) % 7; date = isoDay(new Date(dayDate(weekStart).getTime() + k * 864e5)); }
+      if (wd) { const k = (WEEKDAYS3.indexOf(wd[1].toLowerCase()) + 6) % 7; date = shiftIso(weekStart, k); }
     }
     if (!date) continue;
     const start = +tr[1] * 60 + +tr[2], end = +tr[3] * 60 + +tr[4];
@@ -6206,6 +6899,7 @@ const defaults = () => ({
   folderLabels: {},
   maxSections: 8,
   showTasks: true,
+  calView: "week", // week | month: the view of Today's calendar
   timeOn: true, // the "Before it's due" section on Today and the fact line on Home
   timeFrom: "09:00", // the hours of the day that count as usable
   timeTo: "21:00",
@@ -6896,7 +7590,7 @@ class EclipticPlugin extends obsidian.Plugin {
         if (fo && fo.children && this.isCourseFolder(fo)) {
           const own = this.folderNote(fo) || fo.children.find((c) => c instanceof obsidian.TFile && c.extension === "md" && /overview$/i.test(c.basename)) || null;
           const term = await this.termOf(fo, own, today);
-          if (term) res = { path: fp, course: true, ended: term.done, inferred: false, end: term.done ? isoDay(new Date(dayDate(today).getTime() + term.left * 864e5)) : null };
+          if (term) res = { path: fp, course: true, ended: term.done, inferred: false, end: term.done ? term.end : null };
           else { const end = this.inferTermEnd(fo); res = { path: fp, course: true, ended: !!end && end < today, inferred: true, end }; }
         }
         memo.set(fp, res);
@@ -6978,6 +7672,7 @@ class EclipticPlugin extends obsidian.Plugin {
       sun, nowMins: now.getHours() * 60 + now.getMinutes(),
       note: f ? { path: f.path, name: f.basename, excerpt } : null,
       open, openTotal: belt.openTotal || 0, overdueTotal: belt.overdueTotal || 0, done: doneT, schedule, recent, week, shiftLine,
+      cal: { sched: belt.allSchedule || [], open: belt.open || [] }, // everything the calendar needs to show any week or month without another scan
     };
   }
 
@@ -6998,7 +7693,7 @@ class EclipticPlugin extends obsidian.Plugin {
           if (c.over) continue;
           for (const a of c.assess) {
             if (!a.dueIso || a.dueIso < today || a.dueIso > last || a.closed) continue;
-            list.push({ kind: "assess", iso: a.dueIso, dueMin: a.dueMin == null ? null : a.dueMin, effort: a.effort == null ? null : a.effort, weight: a.weight, title: a.name, code: c.code, course: c.name, path: a.path });
+            list.push({ kind: "assess", iso: a.dueIso, dueMin: a.dueMin == null ? null : a.dueMin, effort: a.effort == null ? null : a.effort, weight: a.weight, title: a.name, code: c.code, course: c.name, path: a.path, folder: !!a.folder });
           }
         }
       } catch (err) { /* a course that cannot be read is left out */ }
@@ -7169,7 +7864,7 @@ class EclipticPlugin extends obsidian.Plugin {
   dueOf(fm) {
     const v = fm.due != null ? fm.due : fm["due-date"] != null ? fm["due-date"] : fm.duedate;
     const m = v != null && String(v).match(/\d{4}-\d{2}-\d{2}/);
-    return m ? m[0] : null;
+    return m && isoDay(dayDate(m[0])) === m[0] ? m[0] : null; // 0000-00-00 or 2026-02-30 is not a date
   }
 
   // A course: its term, assessments (subfolders and loose assignment notes), week notes, and what to revise.
@@ -7307,7 +8002,7 @@ class EclipticPlugin extends obsidian.Plugin {
   // A journal: notes named YYYY-MM-DD (day), YYYY-Www (week) or YYYY-MM (month), grouped by month, newest first.
   journalData(folder) {
     const days = [], months = new Map();
-    const isoWeekMonth = (y, w) => { const j4 = new Date(y, 0, 4), mon = new Date(j4.getTime() + ((w - 1) * 7 - ((j4.getDay() + 6) % 7)) * 864e5); return `${mon.getFullYear()}-${pad2(mon.getMonth() + 1)}`; };
+    const isoWeekMonth = (y, w) => { const j4 = new Date(y, 0, 4), mon = new Date(y, 0, 4 + (w - 1) * 7 - ((j4.getDay() + 6) % 7)); return `${mon.getFullYear()}-${pad2(mon.getMonth() + 1)}`; };
     const sampled = this.sample(folder, 8, 5000);
     for (const x of sampled) {
       const b = x.f.basename;
